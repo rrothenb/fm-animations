@@ -41,6 +41,13 @@ var max = math.Max
 var round = math.Round
 var yScale = 1.0
 var scale = 0.0
+
+// How deep the relief sinks at full strength. See renderSurfaces.
+var reliefDepth = 0.0
+
+// The texture's actual range over the patch on this frame. See renderSurfaces.
+var textureMin = -1.0
+var textureMax = 1.0
 var UL = geom.Vec{0, 0, 0}
 var UR = geom.Vec{0, 0, 0}
 var LL = geom.Vec{0, 0, 0}
@@ -190,14 +197,22 @@ func blendValue(u, v, t float64) float64 {
 }
 
 func texture(u, v, t float64) float64 {
-	fu1 := sin(prime(7) * t)
-	fu2 := cos(prime(8) * t)
-	fu3 := sin(prime(9) * t)
-	fu4 := cos(prime(10) * t)
-	fu5 := sin(prime(11) * t)
-	fu6 := cos(prime(12) * t)
-	fu7 := sin(prime(13) * t)
-	fu8 := cos(prime(14) * t)
+	freqRamp := 1 - (v / 2 / pi)
+	// The v-terms run on a warped v whose rate of change is freqRamp, so their
+	// local frequency falls smoothly to 0 at the top. Scaling fv by freqRamp
+	// instead would make fv*v*(1 - v/2pi), whose v-frequency is 0 at the middle
+	// and back to full, reversed, at the top. The warp is 0 at the top edge, as
+	// every other term is, so the top is exactly cos(0) = 1; at the bottom it is
+	// -pi, which only shifts the phase there.
+	vw := -(2*pi - v) * (2*pi - v) / 4 / pi
+	fu1 := sin(prime(7)*t) * freqRamp
+	fu2 := cos(prime(8)*t) * freqRamp
+	fu3 := sin(prime(9)*t) * freqRamp
+	fu4 := cos(prime(10)*t) * freqRamp
+	fu5 := sin(prime(11)*t) * freqRamp
+	fu6 := cos(prime(12)*t) * freqRamp
+	fu7 := sin(prime(13)*t) * freqRamp
+	fu8 := cos(prime(14)*t) * freqRamp
 	fv1 := sin(prime(15) * t)
 	fv2 := cos(prime(16) * t)
 	fv3 := sin(prime(17) * t)
@@ -206,21 +221,21 @@ func texture(u, v, t float64) float64 {
 	fv6 := cos(prime(20) * t)
 	fv7 := sin(prime(21) * t)
 	fv8 := cos(prime(22) * t)
-	a1d1 := strength(prime(23), t)
-	a1d2 := strength(prime(24), t)
-	a1d3 := strength(prime(25), t)
-	a2d3 := strength(prime(26), t)
-	a2d2 := strength(prime(27), t)
-	a3d3 := strength(prime(28), t)
-	a4d3 := strength(prime(29), t)
-	return cos(fu1*u + fv1*v +
-		a1d1*sin(fu2*u+fv2*v+
-			a1d2*cos(fu3*u+fv3*v+
-				a1d3*sin(fu5*u+fv5*v)+
-				a2d3*cos(fu6*u+fv6*v)+
-				a2d2*sin(fu4*u+fv4*v+
-					a3d3*cos(fu7*u+fv7*v)+
-					a4d3*sin(fu8*u+fv8*v)))))
+	a1d1 := strength(prime(23), t) * freqRamp
+	a1d2 := strength(prime(24), t) * freqRamp
+	a1d3 := strength(prime(25), t) * freqRamp
+	a2d3 := strength(prime(26), t) * freqRamp
+	a2d2 := strength(prime(27), t) * freqRamp
+	a3d3 := strength(prime(28), t) * freqRamp
+	a4d3 := strength(prime(29), t) * freqRamp
+	return cos(fu1*u + fv1*vw +
+		a1d1*sin(fu2*u+fv2*vw+
+			a1d2*cos(fu3*u+fv3*vw+
+				a1d3*sin(fu5*u+fv5*vw)+
+				a2d3*cos(fu6*u+fv6*vw)+
+				a2d2*sin(fu4*u+fv4*vw+
+					a3d3*cos(fu7*u+fv7*vw)+
+					a4d3*sin(fu8*u+fv8*vw)))))
 
 }
 
@@ -229,11 +244,26 @@ func shaper(x, a, b float64) float64 {
 }
 
 func shape(u, v, t float64) geom.Vec {
-	a := spow(u/2/pi*(1-u/2/pi)*v/2/pi*(1-v/2/pi), .1)
+	// The relief only ever sinks into the body, so its peaks sit exactly on the
+	// front face and it never stands proud of it. It is ramped in from nothing
+	// at the bottom edge, nearest the camera, to full strength at the top,
+	// farthest from it. There is no edge falloff: pinning the sides and top to
+	// z = 0 turned the sunken relief into a basin whose walls showed in frame.
+	// The relief runs right out to those edges and the frame takes up the step.
+	// The ramp runs across the inset itself: 0 along its bottom edge, 1 along
+	// its top.
+	ramp := v / 2 / pi
+	// Normalised to the texture's actual range on this frame, so the peaks
+	// always reach the front face and the troughs the full ramped depth. The
+	// texture's maximum is the peak, so texture()'s DC of cos(0) = 1 along the
+	// top edge sits flush with the front face, echoing the bottom edge. The
+	// clamp only absorbs extremes the sampling in renderSurfaces just missed.
+	depth := (textureMax - texture(u, v, t)) / (textureMax - textureMin)
+	depth = max(0, min(1, depth))
 	return rectangle(u, v, t).Plus(geom.Vec{
 		0,
 		0,
-		a * scale * .2 * cos(prime(43)*t) * texture(u, v, t),
+		-reliefDepth * ramp * depth,
 	})
 }
 
@@ -289,7 +319,11 @@ func emitFace(PlyDataBuffered *bufio.Writer, ia, ib, ic int32, pa, pb, pc, outwa
 
 func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64, desiredTriangles int, aspectRatio float64, height int, samples int, numRows int) {
 	width := int(aspectRatio * float64(height))
-	t := float64(frameNumber) * dt
+	// Start the cycle a radian in. At t = 0 every sin(prime(k)*t) is 0 and every
+	// cos is 1, so frame 0 was a degenerate corner of the parameter space -- the
+	// texture collapsed to a near-flat field, the IOR sat at its maximum, and so
+	// on. Every frequency is an integer, so the animation still loops over 2pi.
+	t := 1 + float64(frameNumber)*dt
 	envSize := int(pow(float64(desiredTriangles), .5))
 	focusPoint := geom.Vec{0, 0, 0}
 	// The patch is a plain axis-aligned rectangle in the z = 0 plane, centred on
@@ -303,43 +337,64 @@ func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64
 	// foreshortening 184 got from the oblique lookat is gone; the relief and the
 	// body still show perspective, from the off-axis lens.
 	//
-	// This angle no longer reaches the sensor. It sets how wide the patch is
-	// relative to the camera distance, which is what the old FOV sweep was
-	// really buying: the strength of the perspective on the relief, from
-	// near-orthographic at 5 deg to steep at 120.
-	patchSubtense := 62.5 + 57.5*sin(prime(30)*t)
-	halfTanH := tan(patchSubtense / 2 * pi / 180)
-	// Angular radius of a patch corner seen from a camera at `radius` on the
-	// plane's normal. The camera path uses it to stay far enough above the plane
-	// that every corner is still seen at a decent grazing angle -- the same use
-	// 184 made of it, and still a conservative bound now that the framing comes
-	// from the film rather than from a cone about the view axis.
-	tanV := halfTanH / aspectRatio
-	frustumHalfAngle := atan(sqrt(halfTanH*halfTanH + tanV*tanV))
-	cameraLoc := cameraPath(t, frustumHalfAngle)
+	// Series 190: the patch is a fixed size and the camera no longer orbits. It
+	// sits directly above the middle of the patch's bottom edge and looks up the
+	// patch by way of back rise alone, so the near end of the patch is the
+	// bottom of the frame and the far end the top.
+	//
+	// The film's *pixel* aspect, not the nominal one: `width` is truncated to an
+	// integer, and the patch has to match the film exactly or a sliver of the
+	// frame falls off its edge.
+	filmAspect := float64(width) / float64(height)
+	viewHalfWidth := 2.5
+	viewHalfHeight := viewHalfWidth / filmAspect
+	reliefDepth = .2 * 2 * viewHalfWidth
+	// Camera height as a fraction of the view height, swept log-uniformly over
+	// [0.1, 2]: from nearly grazing, where the far end is seen at a shallow
+	// angle and the relief's perspective is strongest, to nearly overhead.
+	heightRatio := pow(10, -.35+.65*sin(prime(30)*t))
+	cameraLoc := geom.Vec{0, -viewHalfHeight, heightRatio * 2 * viewHalfHeight}
+	// The view is the rectangle of the z = 0 plane the film frames, centred on
+	// the origin with its bottom edge under the camera. The relief sinks below
+	// that plane, and a ray through the view spreads away from the camera's foot
+	// as it sinks, so it can land beyond the view's edge -- and, if the patch
+	// stopped there, on the frame skirts. By reliefDepth, the deepest the relief
+	// goes, it has spread by (h + reliefDepth)/h. Extending the patch by that
+	// factor away from the foot means every ray through the view meets the relief
+	// before it can leave the patch, so only patch vertices are ever in frame.
+	viewFrac := cameraLoc.Z / (cameraLoc.Z + reliefDepth)
+	halfWidth := viewHalfWidth / viewFrac
+	halfHeight := viewHalfHeight / viewFrac
+	patchBottom := -viewHalfHeight
+	patchTop := patchBottom + 2*halfHeight
 	// The camera looks straight down the plane's normal, so the film is parallel
 	// to the patch. Everything oblique about the view is in the back movements.
 	lookAt := cameraLoc.Plus(geom.Vec{0, 0, -1})
 	c := NewSLR2().MoveTo(cameraLoc).LookAt(lookAt)
 	c.AspectRatio = aspectRatio
-	// The film's *pixel* aspect, not the nominal one: `width` is truncated to an
-	// integer, and the patch has to match the film exactly or a sliver of the
-	// frame falls off its edge.
-	filmAspect := float64(width) / float64(height)
-	halfWidth := cameraLoc.Len() * halfTanH
-	halfHeight := halfWidth / filmAspect
 	// Named for where they land in the frame, as before: with this camera image
 	// left is world -x and image up is world +y, so u still runs left to right
 	// across the frame and v still runs bottom to top.
-	LL = geom.Vec{-halfWidth, -halfHeight, 0}
-	LR = geom.Vec{halfWidth, -halfHeight, 0}
-	UL = geom.Vec{-halfWidth, halfHeight, 0}
-	UR = geom.Vec{halfWidth, halfHeight, 0}
+	LL = geom.Vec{-halfWidth, patchBottom, 0}
+	LR = geom.Vec{halfWidth, patchBottom, 0}
+	UL = geom.Vec{-halfWidth, patchTop, 0}
+	UR = geom.Vec{halfWidth, patchTop, 0}
 	scale = LR.Minus(LL).Len()
+	// The texture doesn't always cover [-1, 1] -- at t = 0 every sin frequency is
+	// zero and it collapses to [0.9, 1] -- so find the range it actually covers
+	// over the whole patch, overrun included, for shape() to normalise against.
+	textureMin, textureMax = math.Inf(1), math.Inf(-1)
+	for uIndex := 0; uIndex <= 1000; uIndex++ {
+		for vIndex := 0; vIndex <= 1000; vIndex++ {
+			x := texture(index2radians(float64(uIndex), 1000), index2radians(float64(vIndex), 1000), t)
+			textureMin, textureMax = min(textureMin, x), max(textureMax, x)
+		}
+	}
+	fmt.Printf("textureMin: %v, textureMax: %v\n", textureMin, textureMax)
 	distance := cameraLoc.Minus(focusPoint).Len()
 	fmt.Printf("\nyScale: %v\nUL: %v\nUR: %v\nLL: %v\nLR: %v\ncameraLoc: %v\nfocusPoint: %v\ndistance: %v\nt: %#v\nscale: %v\n",
 		yScale, UL, UR, LL, LR, cameraLoc, focusPoint, distance, t, scale)
-	fmt.Printf("patchSubtense: %v, filmAspect: %v, aspectRatio: %v\n", patchSubtense, filmAspect, aspectRatio)
+	fmt.Printf("heightRatio: %v, viewFrac: %v, filmAspect: %v, aspectRatio: %v\n", heightRatio, viewFrac, filmAspect, aspectRatio)
 
 	nU := int(float64(pixels) / distance * 3)
 	if nU > maxSubdivisions {
@@ -496,14 +551,19 @@ func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64
 	}
 
 	// The patch boundary, one list per side, in the same counter-clockwise
-	// order. The frame fans off these, so it shares the patch's edge vertices
-	// exactly and leaves no seam.
+	// order. The skirts and the frame are built off these, so they share the
+	// patch's edge positions exactly and leave no seam.
 	sideIndices := make([][]int32, 4)
 	sidePoints := make([][]geom.Vec, 4)
+	sideUV := make([][][2]float64, 4)
 	appendBoundary := func(side, uIndex, vIndex int) {
 		sideIndices[side] = append(sideIndices[side], vertexIndicies[uIndex][vIndex])
 		sidePoints[side] = append(sidePoints[side],
 			uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex), nV), t))
+		sideUV[side] = append(sideUV[side], [2]float64{
+			index2radians(float64(uIndex-startUIndex), endUIndex-startUIndex),
+			index2radians(float64(vIndex-startVIndex), endVIndex-startVIndex),
+		})
 	}
 	for uIndex := startUIndex; uIndex <= endUIndex; uIndex++ {
 		appendBoundary(0, uIndex, startVIndex)
@@ -516,6 +576,32 @@ func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64
 	}
 	for vIndex := endVIndex; vIndex >= startVIndex; vIndex-- {
 		appendBoundary(3, startUIndex, vIndex)
+	}
+
+	// Skirts: the relief runs out to the sides and top below the front face, so
+	// each of those edges gets a wall straight up from the relief to the front
+	// face, and the frame is built off the top of the wall instead of the relief.
+	// The inset is then a cavity cut into an otherwise flat face. The bottom edge
+	// needs none -- the ramp holds the relief at z = 0 there -- so its frame is
+	// built off the relief directly, as before. The walls face into the cavity,
+	// and get their own vertices top and bottom so their edges stay crisp.
+	frameEdgeIndices := make([][]int32, 4)
+	frameEdgePoints := make([][]geom.Vec, 4)
+	skirtTop := make([][]int32, 4)
+	skirtBottom := make([][]int32, 4)
+	skirtNormal := make([]geom.Vec, 4)
+	frameEdgeIndices[0], frameEdgePoints[0] = sideIndices[0], sidePoints[0]
+	for side := 1; side < 4; side++ {
+		next := (side + 1) % 4
+		skirtNormal[side] = front.Cross(frameCorner[next].Minus(frameCorner[side]))
+		for j, p := range sidePoints[side] {
+			lifted := p.Minus(front.Scaled(p.Dot(front)))
+			uv := sideUV[side][j]
+			skirtBottom[side] = append(skirtBottom[side], addVertex(p, skirtNormal[side], uv[0], uv[1]))
+			skirtTop[side] = append(skirtTop[side], addVertex(lifted, skirtNormal[side], uv[0], uv[1]))
+			frameEdgeIndices[side] = append(frameEdgeIndices[side], addVertex(lifted, front, uv[0], uv[1]))
+			frameEdgePoints[side] = append(frameEdgePoints[side], lifted)
+		}
 	}
 
 	envmapArray := []float32{}
@@ -541,14 +627,36 @@ func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64
 		}
 	}
 
+	// Skirt faces. Where the relief meets the front face -- the bottom ends of
+	// the side skirts, where the ramp is zero -- a quad collapses to a line or a
+	// point; those slivers are dropped rather than written as zero-area faces.
+	emitSkirtFace := func(ia, ib, ic int32, pa, pb, pc, outward geom.Vec) {
+		if pb.Minus(pa).Cross(pc.Minus(pa)).Len() < 1e-12 {
+			return
+		}
+		numFaces++
+		emitFace(PlyDataBuffered, ia, ib, ic, pa, pb, pc, outward)
+	}
+	for side := 1; side < 4; side++ {
+		points, lifted := sidePoints[side], frameEdgePoints[side]
+		bottom, top := skirtBottom[side], skirtTop[side]
+		for j := 0; j+1 < len(points); j++ {
+			emitSkirtFace(bottom[j], bottom[j+1], top[j+1],
+				points[j], points[j+1], lifted[j+1], skirtNormal[side])
+			emitSkirtFace(bottom[j], top[j+1], top[j],
+				points[j], lifted[j+1], lifted[j], skirtNormal[side])
+		}
+	}
+
 	// Frame: four planar fans, each from a front face corner across the
-	// subdivided patch edge on that side. The frame is flat, so a fan is exact,
-	// and its outer boundary is a single unsplit edge per side -- the same edge
-	// the wall above it uses, so there are no T-junctions to crack open.
+	// subdivided inset edge on that side -- the top of the skirt, or on the
+	// bottom the relief itself -- so the front face outside the inset is flat.
+	// Its outer boundary is a single unsplit edge per side -- the same edge the
+	// wall above it uses, so there are no T-junctions to crack open.
 	for side := range frameCorner {
 		next := (side + 1) % 4
 		apex, apexPoint := frameIndex[side], frameCorner[side]
-		indices, points := sideIndices[side], sidePoints[side]
+		indices, points := frameEdgeIndices[side], frameEdgePoints[side]
 		for j := 0; j+1 < len(indices); j++ {
 			if indices[j] == -1 || indices[j+1] == -1 {
 				continue
@@ -762,12 +870,11 @@ end_header
 	// The patch plane sits at axial distance cameraLoc.Z from the lens, and the
 	// film is parallel to it, so magnification is one number for the whole patch.
 	magnification := bellows / cameraLoc.Z
-	// 184 rendered at fov*.9 so the patch overran the frame by ~10% and its edge
-	// could never show. The fit here is exact, so the same margin is applied to
-	// the film instead -- kept in its original angular form so the two series
-	// frame alike; a flat constant would zoom in ~13% at the wide end.
-	frameFill := tan(patchSubtense*.9/2*pi/180) / halfTanH
-	frameWidth := scale * frameFill // what the frame spans on the patch plane
+	// The patch already overruns the view by enough to keep the frame fans out
+	// of the picture; this small margin only keeps the view's bottom edge, where
+	// the patch stops right at the frame, clear of the pixel filter.
+	frameFill := .95
+	frameWidth := 2 * viewHalfWidth * frameFill // what the frame spans on the patch plane
 	filmWidth := magnification * frameWidth
 	// The patch is centred on the origin while the axis pierces the plane at
 	// (cameraLoc.X, cameraLoc.Y), so the film has to move to meet it. Camera +x is
@@ -821,11 +928,11 @@ func main() {
 	frame := flag.Int("frame", 0, "Specify frame")
 	pixels := flag.Int("pixels", 256, "Specify height and width of generated image")
 	maxSubdivisions := flag.Int("maxsubdivisions", 1000, "Max subdivisions")
-	maxFrames := flag.Int("maxframes", 512, "Max frames")
+	maxFrames := flag.Int("maxframes", 32, "Max frames")
 	desiredTriangles := flag.Int("desiredtriangles", 0, "The desired number of triangles to render")
-	aspectRatio := flag.Float64("aspectratio", 16.0/9.0, "Aspect ratio")
-	height := flag.Int("height", 2304, "Height")
-	samples := flag.Int("samples", 1024, "Samples")
+	aspectRatio := flag.Float64("aspectratio", 9.0/16.0, "Aspect ratio")
+	height := flag.Int("height", 2048, "Height")
+	samples := flag.Int("samples", 100, "Samples")
 	numRows := flag.Int("numrows", 1, "Number rows")
 	flag.Parse()
 	fmt.Printf("frame: %v, pixels: %v, maxSubdivisions: %v, maxFrames: %v\n", *frame, *pixels, *maxSubdivisions, *maxFrames)
