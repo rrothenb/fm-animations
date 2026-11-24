@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime"
+	"sync"
 	"text/template"
 
 	"github.com/Opioid/rgbe"
@@ -61,6 +63,7 @@ type SLR2 struct {
 	FOV         float64
 
 	trans    *geom.Mtx
+	inv      *geom.Mtx
 	position geom.Vec
 	target   geom.Vec
 }
@@ -113,11 +116,11 @@ func LookMatrix(o geom.Vec, to geom.Vec) *geom.Mtx {
 
 func (s *SLR2) transform() {
 	s.trans = LookMatrix(s.position, s.target)
+	s.inv = s.trans.Inverse()
 }
 
 func (s *SLR2) invisible(point geom.Vec) bool {
-	cameraSpaceTransform := s.trans.Inverse()
-	projectedPoint := cameraSpaceTransform.MultPoint(point)
+	projectedPoint := s.inv.MultPoint(point)
 	//fmt.Printf("\npoint: %#v\nprojectedPoint: %#v\ncameraSpaceTransform: %#v\n", point, projectedPoint, cameraSpaceTransform)
 	factor := tan(s.FOV * 1.1 / 360 * pi)
 	if projectedPoint.X < projectedPoint.Z*factor*s.AspectRatio || projectedPoint.X > -projectedPoint.Z*factor*s.AspectRatio {
@@ -181,21 +184,11 @@ func innerKnot(t float64) geom.Vec {
 }
 
 func cameraPath(t float64) geom.Vec {
-	return geom.Vec{sin(11*t) * .75, sin(13*t) * .75, 1.75 + sin(17*t)*.25}
+	return geom.Vec{sin(41*t+.4) * .75, sin(2*t+1.3) * .75, 1.75 + sin(61*t+2.2)*.25}
 }
 
 func focusPath(t float64) geom.Vec {
 	return geom.Vec{0, 0, 0}
-}
-
-func pathWrapper(u, v, r float64, path func(x float64) geom.Vec) geom.Vec {
-	delta := .01
-	center := path(v)
-	normal, _ := path(v + delta).Minus(path(v - delta)).Unit()
-	sinVec, _ := normal.Cross(geom.Dir{0, 0, 1})
-	cosVec, _ := normal.Cross(sinVec)
-	a := .3 * sin(5*t)
-	return cosVec.Scaled(r * cos(u-a*sin(2*u))).Plus(sinVec.Scaled(r * sin(u+a*sin(2*u)))).Plus(center)
 }
 
 func knot(t float64) geom.Vec {
@@ -216,21 +209,21 @@ func shapeTexture(f, a, t float64, loc geom.Vec) float64 {
 	loc.Y = abs(loc.Y)
 	loc.Z = abs(loc.Z)
 	return sin(
-		a*strength(7, t)*sin(a*strength(23, t)*loc.Z) +
-			a*strength(7, t)*sin(a*strength(23, t)*loc.Y) +
-			a*strength(7, t)*sin(a*strength(23, t)*loc.X) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.X+a*strength(29, t)*sin(a*strength(31, t)*3*loc.Y)) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.X+a*strength(29, t)*sin(a*strength(31, t)*3*loc.Z)) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.Y+a*strength(29, t)*sin(a*strength(31, t)*3*loc.X)) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.Y+a*strength(29, t)*sin(a*strength(31, t)*3*loc.Z)) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.Z+a*strength(29, t)*sin(a*strength(31, t)*3*loc.X)) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.Z+a*strength(29, t)*sin(a*strength(31, t)*3*loc.Y)) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.X-a*strength(29, t)*sin(a*strength(31, t)*3*loc.Y)) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.X-a*strength(29, t)*sin(a*strength(31, t)*3*loc.Z)) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.Y-a*strength(29, t)*sin(a*strength(31, t)*3*loc.X)) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.Y-a*strength(29, t)*sin(a*strength(31, t)*3*loc.Z)) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.Z-a*strength(29, t)*sin(a*strength(31, t)*3*loc.X)) +
-			a*strength(11, t)*sin(a*strength(19, t)*2*loc.Z-a*strength(29, t)*sin(a*strength(31, t)*3*loc.Y)))
+		a*strengthT[13]*sin(a*strengthT[41]*loc.Z) +
+			a*strengthT[13]*sin(a*strengthT[41]*loc.Y) +
+			a*strengthT[13]*sin(a*strengthT[41]*loc.X) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.X+a*strengthT[17]*sin(a*strengthT[43]*3*loc.Y)) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.X+a*strengthT[17]*sin(a*strengthT[43]*3*loc.Z)) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.Y+a*strengthT[17]*sin(a*strengthT[43]*3*loc.X)) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.Y+a*strengthT[17]*sin(a*strengthT[43]*3*loc.Z)) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.Z+a*strengthT[17]*sin(a*strengthT[43]*3*loc.X)) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.Z+a*strengthT[17]*sin(a*strengthT[43]*3*loc.Y)) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.X-a*strengthT[17]*sin(a*strengthT[43]*3*loc.Y)) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.X-a*strengthT[17]*sin(a*strengthT[43]*3*loc.Z)) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.Y-a*strengthT[17]*sin(a*strengthT[43]*3*loc.X)) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.Y-a*strengthT[17]*sin(a*strengthT[43]*3*loc.Z)) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.Z-a*strengthT[17]*sin(a*strengthT[43]*3*loc.X)) +
+			a*strengthT[5]*sin(a*strengthT[37]*2*loc.Z-a*strengthT[17]*sin(a*strengthT[43]*3*loc.Y)))
 }
 
 func cube(u, v, t float64) geom.Vec {
@@ -250,45 +243,415 @@ func strength2(x float64) float64 {
 	return pow(2, sin(x)*2)
 }
 
-func texture2(u, v, t float64) float64 {
+// Everything below that depends only on t is computed once per frame by
+// setFrameConstants, so the hot loops don't redo hundreds of pow/sin per point.
+var strengthT [64]float64 // strengthT[n] == strength(n, t)
+var foldK [7]float64      // texture2's a*strength2(...) coefficients
+var foldShapeExp, foldOutExp float64
+var weaveAmp, yarnR, yarnA, yarnZScale float64
+
+func setFrameConstants() {
+	for n := range strengthT {
+		strengthT[n] = strength(n, t)
+	}
 	a := .75
-	minT := pi * .95
-	maxT := pi * 1.05
-	t = minT + t/2/pi*(maxT-minT)
+	minT := pi * 1.45
+	maxT := pi * 1.55
+	t2 := minT + t/2/pi*(maxT-minT)
+	foldK = [7]float64{
+		a * strength2(.1+17*t2), a * strength2(.2+11*t2), a * strength2(.3+13*t2), a * strength2(.4+2*t2),
+		a * strength2(.5+7*t2), a * strength2(.6+3*t2), a * strength2(.7+5*t2),
+	}
+	foldShapeExp = pow(2, sin(13*t+.5))
+	foldOutExp = pow(2, cos(47*t+1.1))
+	yarnZScale = pow(2, cos(3*t+2.3)-1) // yarn thickness (and weave height) relative to width
+	weaveAmp = .01 * pow(2, sin(53*t+.8)-1) * yarnZScale
+	yarnR = .003 + .001*sin(29*t+1.7)
+	yarnA = .3 * sin(79*t+.9)
+}
+
+func texture2(u, v float64) float64 {
+	k := &foldK
 	return sin(
-		10*u + a*strength2(.1+2*t)*sin(
-			2*u+a*strength2(.2+3*t)*sin(3*u)) + a*strength2(.3+5*t)*sin(
-			2*v+a*strength2(.4+7*t)*sin(-v)) + a*strength2(.5+11*t)*sin(
-			5*u-v) + a*strength2(.6+13*t)*sin(7*u-v) + a*strength2(.7+17*t)*sin(v-3*u))
+		10*u + k[0]*sin(
+			2*u+k[1]*sin(3*u)) + k[2]*sin(
+			2*v+k[3]*sin(-v)) + k[4]*sin(
+			5*u-v) + k[5]*sin(7*u-v) + k[6]*sin(v-3*u))
 }
 
-func fabricPath(x float64) geom.Vec {
-	return geom.Vec{-sin(599 * x), cos(601 * x), sin((599*601-2)*x) * .01 * pow(2, sin(3*t)-1)}
+func unit(a geom.Vec) geom.Vec {
+	d, _ := a.Unit()
+	return geom.Vec(d)
 }
 
-func uv2xyz(u, v, t float64) geom.Vec {
-	loc := pathWrapper(u, v, .003+.001*sin(5*t), fabricPath).By(geom.Vec{1, 1, pow(2, cos(2*t)-1)})
-	displacement := geom.Vec{0, 0, .1 * pow(spow(texture2((loc.X-loc.Y)*pi, (loc.X+loc.Y)*pi, t), pow(2, sin(2*t)))/2+.5, pow(2, cos(3*t)))}
-	return loc.Plus(displacement)
+// Height of the folded cloth over flat position (x, y).
+func foldHeight(x, y float64) float64 {
+	return .1 * pow(spow(texture2((x-y)*pi, (x+y)*pi), foldShapeExp)/2+.5, foldOutExp)
+}
+
+// Unit normal of the folded cloth surface z = foldHeight(x, y).
+func foldNormal(x, y float64) geom.Vec {
+	const e = 1e-6
+	hx := (foldHeight(x+e, y) - foldHeight(x-e, y)) / (2 * e)
+	hy := (foldHeight(x, y+e) - foldHeight(x, y-e)) / (2 * e)
+	return unit(geom.Vec{-hx, -hy, 1})
+}
+
+const weaveFreq = 599*601 - 2
+
+// Centerline of the single thread: the flat (599,601) Lissajous fabric path,
+// lifted onto the folded cloth, with the over/under weave offset along the
+// cloth normal. Folding the path (instead of displacing the finished tube)
+// keeps every yarn cross-section perpendicular to the thread.
+func threadCenter(v float64) (c, n geom.Vec) {
+	x, y := -sin(599*v), cos(601*v)
+	n = foldNormal(x, y)
+	c = geom.Vec{x, y, foldHeight(x, y)}.Plus(n.Scaled(weaveAmp * sin(weaveFreq*v)))
+	return
+}
+
+// Frame of the yarn cross-section at path parameter v. sinV lies in the
+// cloth surface (yarn width), cosV is ~along the cloth normal (yarn thickness).
+type rowFrame struct{ c, tan, cosV, sinV geom.Vec }
+
+func threadFrame(v float64) rowFrame {
+	// The weave term has ~360k periods over 2π, so the step has to be tiny
+	// (weaveFreq*delta = .036 rad).
+	const delta = 1e-7
+	c, n := threadCenter(v)
+	cp, _ := threadCenter(v + delta)
+	cm, _ := threadCenter(v - delta)
+	tan := unit(cp.Minus(cm))
+	sinV := unit(tan.Cross(n))
+	cosV := tan.Cross(sinV)
+	return rowFrame{c, tan, cosV, sinV}
+}
+
+func (f *rowFrame) pos(u float64) geom.Vec {
+	s2 := sin(2 * u)
+	return f.c.Plus(f.cosV.Scaled(yarnR * yarnZScale * cos(u-yarnA*s2))).Plus(f.sinV.Scaled(yarnR * sin(u+yarnA*s2)))
+}
+
+// Point and outward normal on the yarn surface at angle u around the thread.
+func (f *rowFrame) at(u float64) (p, nrm geom.Vec) {
+	s2, c2 := math.Sincos(2 * u)
+	pc, ps := u-yarnA*s2, u+yarnA*s2
+	rc := yarnR * yarnZScale
+	p = f.c.Plus(f.cosV.Scaled(rc * cos(pc))).Plus(f.sinV.Scaled(yarnR * sin(ps)))
+	dp := f.cosV.Scaled(-rc * sin(pc) * (1 - 2*yarnA*c2)).Plus(f.sinV.Scaled(yarnR * cos(ps) * (1 + 2*yarnA*c2)))
+	nrm = unit(f.tan.Cross(dp))
+	return
 }
 
 func index2radians(index float64, n int) float64 {
 	return index / float64(n) * pi * 2
 }
 
-func uvIndexToNormal(uIndex, vIndex, nU int, nV int, t float64) *geom.Dir {
-	left := uv2xyz(index2radians(float64(uIndex)-.1, nU), index2radians(float64(vIndex), nV), t)
-	right := uv2xyz(index2radians(float64(uIndex)+.1, nU), index2radians(float64(vIndex), nV), t)
-	up := uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex)+.1, nV), t)
-	down := uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex)-.1, nV), t)
-	normal, _ := left.Minus(right).Cross(up.Minus(down)).Unit()
-	return &normal
+// parallelChunks calls fn(lo, hi) over [0, n) in chunks across all cores.
+func parallelChunks(n, chunk int, fn func(lo, hi int)) {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	next := 0
+	for w := 0; w < runtime.NumCPU(); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				mu.Lock()
+				lo := next
+				next += chunk
+				mu.Unlock()
+				if lo >= n {
+					return
+				}
+				hi := lo + chunk
+				if hi > n {
+					hi = n
+				}
+				fn(lo, hi)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func putF32(b []byte, f float64) {
+	binary.LittleEndian.PutUint32(b, math.Float32bits(float32(f)))
+}
+
+// ---- Thin-film colour matching ----
+//
+// The material is now a blend of a plain dielectric and a thin-film one, with
+// colour only from the film (and dispersion). To keep series165's colours, each
+// texel's film thickness is chosen so the film's hue matches the hue the 165
+// conductor had there.
+
+// cie1931 is the CIE 1931 2° colour matching functions (Wyman, Sloan & Shirley's
+// multi-lobe Gaussian fit), l in nm.
+func cie1931(l float64) (x, y, z float64) {
+	g := func(mu, s1, s2 float64) float64 {
+		s := s1
+		if l >= mu {
+			s = s2
+		}
+		d := (l - mu) / s
+		return math.Exp(-.5 * d * d)
+	}
+	x = 1.056*g(599.8, 37.9, 31.0) + .362*g(442.0, 16.0, 26.7) - .065*g(501.1, 20.4, 26.2)
+	y = .821*g(568.8, 46.9, 40.5) + .286*g(530.9, 16.3, 31.1)
+	z = 1.217*g(437.0, 11.8, 36.0) + .681*g(459.0, 26.0, 13.8)
+	return
+}
+
+func xyzToLinearSRGB(x, y, z float64) [3]float64 {
+	return [3]float64{
+		3.2406*x - 1.5372*y - .4986*z,
+		-.9689*x + 1.8758*y + .0415*z,
+		.0557*x - .2040*y + 1.0570*z,
+	}
+}
+
+// filmReflectance is the normal-incidence reflectance at wavelength l (nm) of
+// the ambient → film → substrate stack (Airy formula, as in the mitsuba fork),
+// for a film of optical thickness n_f·d. thin adds the second face and the
+// internal reflections the way thindielectric does (r' = 2r/(1+r)).
+func filmReflectance(l, optical, filmIor, substrateIor float64, thin bool) float64 {
+	r01 := (1 - filmIor) / (1 + filmIor)
+	r12 := (filmIor - substrateIor) / (filmIor + substrateIor)
+	cp := cos(4 * pi * optical / l)
+	R := (r01*r01 + r12*r12 + 2*r01*r12*cp) / (1 + r01*r01*r12*r12 + 2*r01*r12*cp)
+	if thin {
+		R = 2 * R / (1 + R)
+	}
+	return R
+}
+
+// filmRGB is the linear sRGB colour of the film's reflectance under an
+// equal-energy white, white-balanced so a flat reflectance is neutral (the
+// envmap is grey).
+func filmRGB(optical, filmIor, substrateIor float64, thin bool) [3]float64 {
+	var X, Y, Z, Xw, Yw, Zw float64
+	for l := 380.0; l <= 780; l += 2 {
+		x, y, z := cie1931(l)
+		R := filmReflectance(l, optical, filmIor, substrateIor, thin)
+		X, Y, Z = X+R*x, Y+R*y, Z+R*z
+		Xw, Yw, Zw = Xw+x, Yw+y, Zw+z
+	}
+	c, w := xyzToLinearSRGB(X, Y, Z), xyzToLinearSRGB(Xw, Yw, Zw)
+	return [3]float64{c[0] / w[0], c[1] / w[1], c[2] / w[2]}
+}
+
+// hueChroma is the HSV hue in [0, 1) and chroma (max − min) of c; a grey has
+// chroma 0 and hue 0.
+func hueChroma(c [3]float64) (h, chroma float64) {
+	mx := math.Max(c[0], math.Max(c[1], c[2]))
+	mn := math.Min(c[0], math.Min(c[1], c[2]))
+	chroma = mx - mn
+	if chroma <= 0 {
+		return 0, 0
+	}
+	switch mx {
+	case c[0]:
+		h = (c[1] - c[2]) / chroma
+	case c[1]:
+		h = 2 + (c[2]-c[0])/chroma
+	default:
+		h = 4 + (c[0]-c[1])/chroma
+	}
+	h /= 6
+	if h < 0 {
+		h++
+	}
+	return
+}
+
+// color165 is the normal-incidence reflectance colour series165's conductor
+// had for texture value tv: eta = k = tv^exps[i] per channel. That's what
+// showed in its renders (roughly the complement of the texture's own RGB,
+// since reflectance falls as eta = k rises toward ~.7).
+func color165(tv float64, exps [3]float64) [3]float64 {
+	var c [3]float64
+	for i := range c {
+		x := pow(tv, exps[i])
+		c[i] = ((x-1)*(x-1) + x*x) / ((x+1)*(x+1) + x*x)
+	}
+	return c
+}
+
+const hueBins = 720
+
+// filmLUT maps a hue bin to the optical thickness (nm) whose film colour has
+// that hue. It searches 80-1400 nm in 1 nm steps, skipping thicknesses whose
+// colour is under .35 of the most vivid one (their hue is weak and unstable).
+// Of the thicknesses within 1 degree of the best hue match, it takes the one
+// nearest preferred, so the frame's thickness sweep still picks which
+// interference order is used.
+type filmLUT struct {
+	optical [hueBins]float64
+	rgb     [hueBins][3]float64 // the matched film colour, for the preview
+	maxErr  float64             // worst hue miss, in turns
+}
+
+func buildFilmLUT(preferred, filmIor, substrateIor float64, thin bool) *filmLUT {
+	var opticals, hues, chromas []float64
+	var colors [][3]float64
+	maxChroma := 0.0
+	for o := 80.0; o <= 1400; o++ {
+		c := filmRGB(o, filmIor, substrateIor, thin)
+		h, ch := hueChroma(c)
+		opticals, hues, chromas, colors = append(opticals, o), append(hues, h), append(chromas, ch), append(colors, c)
+		maxChroma = math.Max(maxChroma, ch)
+	}
+	lut := &filmLUT{}
+	dist := make([]float64, len(opticals))
+	for b := range lut.optical {
+		target := (float64(b) + .5) / hueBins
+		bestD := 2.0
+		for i := range opticals {
+			dist[i] = 2
+			if chromas[i] < .35*maxChroma {
+				continue
+			}
+			d := abs(hues[i] - target)
+			if d > .5 {
+				d = 1 - d
+			}
+			dist[i] = d
+			bestD = math.Min(bestD, d)
+		}
+		best := -1
+		for i := range opticals {
+			if dist[i] <= bestD+1.0/360 && (best < 0 || abs(opticals[i]-preferred) < abs(opticals[best]-preferred)) {
+				best = i
+			}
+		}
+		lut.optical[b] = opticals[best]
+		lut.rgb[b] = colors[best]
+		lut.maxErr = math.Max(lut.maxErr, bestD)
+	}
+	return lut
+}
+
+// writePFM writes a single-channel float PFM. PFM rows run bottom to top
+// (Mitsuba flips them back on reading), so file row j is texture row rows-1-j,
+// matching the RGBE textures' orientation.
+func writePFM(path string, cols, rows int, data []float32) {
+	buf := make([]byte, cols*rows*4)
+	for r := 0; r < rows; r++ {
+		j := rows - 1 - r
+		for col := 0; col < cols; col++ {
+			binary.LittleEndian.PutUint32(buf[(j*cols+col)*4:], math.Float32bits(data[r*cols+col]))
+		}
+	}
+	f, _ := os.Create(path)
+	fmt.Fprintf(f, "Pf\n%d %d\n-1.0\n", cols, rows)
+	f.Write(buf)
+	f.Close()
+}
+
+// ---- Back instance ----
+
+// affine is p -> m·p + tr.
+type affine struct {
+	m  [3][3]float64
+	tr geom.Vec
+}
+
+func (a *affine) apply(p geom.Vec) geom.Vec {
+	return geom.Vec{
+		a.m[0][0]*p.X + a.m[0][1]*p.Y + a.m[0][2]*p.Z + a.tr.X,
+		a.m[1][0]*p.X + a.m[1][1]*p.Y + a.m[1][2]*p.Z + a.tr.Y,
+		a.m[2][0]*p.X + a.m[2][1]*p.Y + a.m[2][2]*p.Z + a.tr.Z,
+	}
+}
+
+// matrix is the row-major 4x4 for Mitsuba's <matrix value="..."/>.
+func (a *affine) matrix() string {
+	return fmt.Sprintf("%v %v %v %v %v %v %v %v %v %v %v %v 0 0 0 1",
+		a.m[0][0], a.m[0][1], a.m[0][2], a.tr.X,
+		a.m[1][0], a.m[1][1], a.m[1][2], a.tr.Y,
+		a.m[2][0], a.m[2][1], a.m[2][2], a.tr.Z)
+}
+
+// backInstanceTransform places the second copy of the cloth behind the first.
+// Both options keep the folds (which run along (1,1,0), the camera's up)
+// vertical, and both map the cloth square onto itself in its own plane:
+//   - underside: 180° about the fold direction (1,1,0). z flips, so the copy
+//     shows its underside; left and right swap, top and bottom stay.
+//   - otherwise: 180° about the cloth normal z, (x,y) -> (-x,-y). Same side;
+//     left/right and top/bottom both swap.
+//
+// Both are rotations, not mirrors, so winding and the interior medium stay
+// right. The copy is then scaled by s about the camera, which maps the view
+// frustum onto itself, so it fills the frame exactly as it would in front.
+// s puts its highest point gap below the front's lowest; m is how far the
+// yarn reaches past the fold surface, which spans z 0 to .1.
+func backInstanceTransform(cam geom.Vec, underside bool, gap, m float64) (back affine, s float64) {
+	var R [3][3]float64
+	backTop := m // underside: the copy spans z -.1-m to m
+	if underside {
+		R = [3][3]float64{{0, 1, 0}, {1, 0, 0}, {0, 0, -1}} // 2aaᵀ − I, a = (1,1,0)/√2
+	} else {
+		R = [3][3]float64{{-1, 0, 0}, {0, -1, 0}, {0, 0, 1}}
+		backTop = .1 + m
+	}
+	// z' = z − (s−1)(cam.Z − z); want backTop' = −m − gap.
+	s = 1 + (backTop+m+gap)/(cam.Z-backTop)
+	for i := 0; i < 3; i++ {
+		for j := 0; j < 3; j++ {
+			back.m[i][j] = s * R[i][j]
+		}
+	}
+	back.tr = cam.Scaled(1 - s) // p -> cam + s·(R·p − cam)
+	return
+}
+
+type scanStats struct {
+	numTriangles             int
+	uHistogram, vHistogram   [101]int
+	totalWidth, totalHeight  float64
+	minDistance, maxDistance float64
+	maxX, maxY, maxZ, minZ   float64
+	minU, minV, maxU, maxV   int
+}
+
+func newScanStats() scanStats {
+	return scanStats{minDistance: 100, minZ: 1, minU: 5000, minV: 5000}
+}
+
+func (s *scanStats) merge(o *scanStats) {
+	s.numTriangles += o.numTriangles
+	for i := range s.uHistogram {
+		s.uHistogram[i] += o.uHistogram[i]
+		s.vHistogram[i] += o.vHistogram[i]
+	}
+	s.totalWidth += o.totalWidth
+	s.totalHeight += o.totalHeight
+	s.minDistance = math.Min(s.minDistance, o.minDistance)
+	s.maxDistance = math.Max(s.maxDistance, o.maxDistance)
+	s.maxX = math.Max(s.maxX, o.maxX)
+	s.maxY = math.Max(s.maxY, o.maxY)
+	s.maxZ = math.Max(s.maxZ, o.maxZ)
+	s.minZ = math.Min(s.minZ, o.minZ)
+	if o.minU < s.minU {
+		s.minU = o.minU
+	}
+	if o.minV < s.minV {
+		s.minV = o.minV
+	}
+	if o.maxU > s.maxU {
+		s.maxU = o.maxU
+	}
+	if o.maxV > s.maxV {
+		s.maxV = o.maxV
+	}
 }
 
 func renderSurfaces(frame int, pixels int, maxSubdivisions int, dt float64, desiredTriangles int, aspectRatio float64, height int, samples int, numRows int) {
 	frameNumber = frame
 	width := int(aspectRatio * float64(height))
-	t = float64(frameNumber) * dt
+	// offset so frame 0 isn't the degenerate t = 0 (every sin(k*t) = 0)
+	t = 1 + float64(frameNumber)*dt
 	envSize := int(pow(float64(desiredTriangles), .5))
 	cameraLoc := cameraPath(t)
 	focusPoint := focusPath(t)
@@ -302,67 +665,77 @@ func renderSurfaces(frame int, pixels int, maxSubdivisions int, dt float64, desi
 		nU = maxSubdivisions
 	}
 	nV := nU
-	numTriangles := 0
-	totalWidth := 0.0
-	totalHeight := 0.0
-	minDistance := 100.0
-	maxDistance := 0.0
-	maxX := 0.0
-	maxY := 0.0
-	maxZ := 0.0
-	minU := 5000
-	minV := 5000
-	maxU := 0
-	maxV := 0
-	minZ := 1.0
-	var uHistogram [101]int
-	var vHistogram [101]int
-	closestPoint := geom.Vec{0, 0, 0}
-	for uIndex := 0; uIndex <= 5000; uIndex++ {
-		for vIndex := 0; vIndex <= 5000; vIndex++ {
-			vertex := uv2xyz(index2radians(float64(uIndex), 5000), index2radians(float64(vIndex), 5000), t)
-			if !c.invisible(vertex) {
-				//fmt.Println(vertex)
-				numTriangles++
-				uHistogram[uIndex/50]++
-				vHistogram[vIndex/50]++
-				vertexLeft := uv2xyz(index2radians(float64(uIndex-1), 5000), index2radians(float64(vIndex), 5000), t)
-				vertexBelow := uv2xyz(index2radians(float64(uIndex), 5000), index2radians(float64(vIndex-1), 5000), t)
-				totalWidth += vertex.Minus(vertexLeft).Len()
-				totalHeight += vertex.Minus(vertexBelow).Len()
-				minDistance = math.Min(minDistance, vertex.Len())
-				maxDistance = math.Max(maxDistance, vertex.Len())
-				maxX = math.Max(maxX, math.Abs(vertex.X))
-				maxY = math.Max(maxY, math.Abs(vertex.Y))
-				maxZ = math.Max(maxZ, math.Abs(vertex.Z))
-				minZ = math.Min(minZ, vertex.Z)
-				if minU > uIndex {
-					minU = uIndex
+	setFrameConstants()
+
+	// Second, flipped instance of the cloth just behind the first. A vertex is
+	// kept if it's visible in either placement.
+	// Even pairs of frames show the underside, odd pairs the 180° rotation.
+	backUnderside := (frameNumber/2)%2 == 0
+	backGap := .05 + .1*(sin(101*t+.5)/2+.5)
+	yarnReach := yarnR + weaveAmp // full width: on steep walls the yarn's wide side is vertical
+	back, backS := backInstanceTransform(cameraLoc, backUnderside, backGap, yarnReach)
+	fmt.Printf("back instance: underside %v, push-back %v (gap %v)\n", backUnderside, backS, backGap)
+	keep := func(p geom.Vec) bool { return !c.invisible(p) || !c.invisible(back.apply(p)) }
+
+	// Coarse 5000x5000 visibility scan to size the real mesh. The thread frame
+	// depends only on v, so build it once per row (plus row -1 for vertexBelow).
+	const scanN = 5000
+	scanFrames := make([]rowFrame, scanN+2) // scanFrames[vIndex+1]
+	parallelChunks(scanN+2, 64, func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			scanFrames[i] = threadFrame(index2radians(float64(i-1), scanN))
+		}
+	})
+	stats := newScanStats()
+	var statsMu sync.Mutex
+	parallelChunks(scanN+1, 16, func(lo, hi int) {
+		local := newScanStats()
+		for vIndex := lo; vIndex < hi; vIndex++ {
+			f := &scanFrames[vIndex+1]
+			below := &scanFrames[vIndex]
+			vertexLeft := f.pos(index2radians(-1, scanN))
+			for uIndex := 0; uIndex <= scanN; uIndex++ {
+				u := index2radians(float64(uIndex), scanN)
+				vertex := f.pos(u)
+				if keep(vertex) {
+					local.numTriangles++
+					local.uHistogram[uIndex/50]++
+					local.vHistogram[vIndex/50]++
+					local.totalWidth += vertex.Minus(vertexLeft).Len()
+					local.totalHeight += vertex.Minus(below.pos(u)).Len()
+					local.minDistance = math.Min(local.minDistance, vertex.Len())
+					local.maxDistance = math.Max(local.maxDistance, vertex.Len())
+					local.maxX = math.Max(local.maxX, math.Abs(vertex.X))
+					local.maxY = math.Max(local.maxY, math.Abs(vertex.Y))
+					local.maxZ = math.Max(local.maxZ, math.Abs(vertex.Z))
+					local.minZ = math.Min(local.minZ, vertex.Z)
+					if local.minU > uIndex {
+						local.minU = uIndex
+					}
+					if local.minV > vIndex {
+						local.minV = vIndex
+					}
+					if local.maxU < uIndex {
+						local.maxU = uIndex
+					}
+					if local.maxV < vIndex {
+						local.maxV = vIndex
+					}
 				}
-				if minV > vIndex {
-					minV = vIndex
-				}
-				if maxU < uIndex {
-					maxU = uIndex
-				}
-				if maxV < vIndex {
-					maxV = vIndex
-				}
-				if cameraLoc.Minus(closestPoint).Len() > cameraLoc.Minus(vertex).Len() {
-					closestPoint = vertex
-				}
+				vertexLeft = vertex
 			}
 		}
-	}
-	fmt.Println(uHistogram)
-	fmt.Println(vHistogram)
-	//cameraLoc = cameraLoc.Scaled(math.Max(maxX, math.Max(maxY, maxZ))*8)
-	//boundingSpheroid := surface.UnitSphere(material.Mirror(1)).Scale(geom.Vec{maxX*.95, maxY*.95, maxZ*.95})
-	// dir, _ := focusPoint.Minus(cameraLoc).Unit()
-	// _, distance = surface.UnitSphere(material.Mirror(1)).Scale(geom.Vec{.075, .075, .075}).Intersect(geom.NewRay(cameraLoc, dir), 10.0)
-	//distance = cameraLoc.Minus(closestPoint).Len()
-	//distance = cameraLoc.Len()
-	fmt.Printf("minDistance: %v, maxDistance: %v, distance: %v, len: %v, maxX: %v, maxY: %v, maxZ: %v, minZ: %v\n", minDistance, maxDistance, distance, cameraLoc.Len(), maxX, maxY, maxZ, minZ)
+		statsMu.Lock()
+		stats.merge(&local)
+		statsMu.Unlock()
+	})
+	numTriangles := stats.numTriangles
+	totalWidth, totalHeight := stats.totalWidth, stats.totalHeight
+	minU, maxU, minV, maxV := stats.minU, stats.maxU, stats.minV, stats.maxV
+	minZ := stats.minZ
+	fmt.Println(stats.uHistogram)
+	fmt.Println(stats.vHistogram)
+	fmt.Printf("minDistance: %v, maxDistance: %v, distance: %v, len: %v, maxX: %v, maxY: %v, maxZ: %v, minZ: %v\n", stats.minDistance, stats.maxDistance, distance, cameraLoc.Len(), stats.maxX, stats.maxY, stats.maxZ, minZ)
 	ratio := totalWidth / totalHeight
 	fmt.Println(totalWidth, totalHeight, ratio)
 	fmt.Println(numTriangles)
@@ -375,77 +748,148 @@ func renderSurfaces(frame int, pixels int, maxSubdivisions int, dt float64, desi
 	fmt.Printf(
 		"distance from center: %v, distance from focal point: %v, nU: %v, nV: %v, startUIndex: %v, endUIndex: %v, startVIndex: %v, endVIndex: %v\nU*V: %v, percent: %v\n",
 		cameraLoc.Len(), distance, nU, nV, startUIndex, endUIndex, startVIndex, endVIndex, (endUIndex-startUIndex)*(endVIndex-startVIndex), (endVIndex-startVIndex)*100/nV)
-	vertexIndicies := make([][]int32, nU+1)
+
+	// Real mesh. Rows (v) are generated in parallel blocks, then written in
+	// order so vertex indices are assigned sequentially.
+	nCols := endUIndex - startUIndex + 1
+	nRows := endVIndex - startVIndex + 1
+	texCols := endUIndex - startUIndex
+	texRows := endVIndex - startVIndex
+	vertexIndicies := make([]int32, nRows*nCols) // [row*nCols+col], -1 = culled
+	blendArray := make([]float32, texCols*texRows*3)
+	textureArray := make([]float32, texCols*texRows*3)
 	numVerticies := 0
 	plyDataPath := fmt.Sprintf("data/%v.data.ply", frameNumber)
 	plyData, _ := os.Create(plyDataPath)
-	PlyDataBuffered := bufio.NewWriter(plyData)
-	for uIndex := startUIndex; uIndex <= endUIndex; uIndex++ {
-		vertexIndicies[uIndex] = make([]int32, nV+1)
-		for vIndex := startVIndex; vIndex <= endVIndex; vIndex++ {
-			vertex := uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex), nV), t)
-			if c.invisible(vertex) {
-				vertexIndicies[uIndex][vIndex] = -1
+	PlyDataBuffered := bufio.NewWriterSize(plyData, 1<<22)
+	const vertexBytes = 32
+	textureA := .75 - cos(7*t+.6)*.5
+	textureExp := pow(10, sin(83*t+2.0))
+	texExps := [3]float64{pow(2, cos(59*t+1.4)), pow(2, sin(19*t+.2)), pow(2, -cos(89*t+2.6))}
+
+	// Material: even frames thindielectric, odd frames dielectric. The index
+	// sweeps log-wise from 1.0001 (191's near-invisible sheets) to 1.5.
+	thin := frameNumber%2 == 0
+	bsdfType := "dielectric"
+	if thin {
+		bsdfType = "thindielectric"
+	}
+	intIor := 1 + pow(10, -2.15+1.85*cos(11*t+.3))
+	// The film is kept at least .3 above the substrate: where they match, the
+	// film-substrate interface vanishes and so does the colour.
+	filmIor := intIor + .3 + (sin(97*t+1.2)/2+.5)*1.0
+	// Preferred optical thickness for the hue match (191's 100-750 nm sweep).
+	opticalBase := 100 + (sin(5*t+5.4)/2+.5)*650
+	// Dispersion as 191: delta n from .005 to .025; the Abbe number follows.
+	dispStrength := .005 + (sin(43*t+3.6)/2+.5)*.020
+	abbe := (intIor - 1) / dispStrength
+	// Medium as 191 (albedo 0-1, g back- to forward-scattering), but sigma_t
+	// is set by the optical depth across one yarn's thickness, 10^-3 to 10:
+	// 191's raw 1e-8-1 range would be invisible in yarn ~.003 thick.
+	albedo := sin(71*t+6)/2 + .5
+	opticalDepth := pow(10, sin(17*t+.9)*2-1)
+	sigmaT := opticalDepth / (2 * yarnR * yarnZScale)
+	g := cos(37*t+3.1) * .95
+	fmt.Printf("albedo: %v, sigma_t: %v (optical depth per yarn %v), g: %v\n", albedo, sigmaT, opticalDepth, g)
+	lut := buildFilmLUT(opticalBase, filmIor, intIor, thin)
+	fmt.Printf("bsdf: %v, int_ior: %v, film_ior: %v, optical base: %v nm, dispersion: %v, abbe: %v, worst hue miss: %.1f°\n",
+		bsdfType, intIor, filmIor, opticalBase, dispStrength, abbe, lut.maxErr*360)
+	weightArray := make([]float32, texCols*texRows)    // blendbsdf weight: 0 plain, 1 film
+	thicknessArray := make([]float32, texCols*texRows) // physical film thickness, nm
+	const blockRows = 1 << 15
+	block := make([]byte, blockRows*nCols*vertexBytes)
+	visible := make([]bool, blockRows*nCols)
+	for blockStart := 0; blockStart < nRows; blockStart += blockRows {
+		blockEnd := blockStart + blockRows
+		if blockEnd > nRows {
+			blockEnd = nRows
+		}
+		parallelChunks(blockEnd-blockStart, 256, func(lo, hi int) {
+			for r := blockStart + lo; r < blockStart+hi; r++ {
+				vIndex := startVIndex + r
+				f := threadFrame(index2radians(float64(vIndex), nV))
+				vCoord := index2radians(float64(vIndex-startVIndex), endVIndex-startVIndex) / pi / 2
+				for col := 0; col < nCols; col++ {
+					uIndex := startUIndex + col
+					vertex, normal := f.at(index2radians(float64(uIndex), nU))
+					k := (r-blockStart)*nCols + col
+					if r < texRows && col < texCols {
+						loc := vertex.Scaled(2 * pi)
+						textureValue := pow(spow(shapeTexture(1, textureA, t, loc), .1)/2+.5, textureExp)
+						i := r*texCols + col
+						weightArray[i] = float32(textureValue)
+						// Film thickness from the hue 165's conductor had here; where
+						// that was grey there's no hue to match, so no film.
+						var preview [3]float64
+						if h, ch := hueChroma(color165(textureValue, texExps)); ch > 1e-9 {
+							b := int(h*hueBins) % hueBins
+							thicknessArray[i] = float32(lut.optical[b] / filmIor)
+							preview = lut.rgb[b]
+						}
+						ti := i * 3
+						blendArray[ti], blendArray[ti+1], blendArray[ti+2] = float32(textureValue), float32(textureValue), float32(textureValue)
+						// preview of the film colour, scaled up by the weight
+						m := math.Max(preview[0], math.Max(preview[1], preview[2]))
+						for k := 0; k < 3; k++ {
+							if m > 0 {
+								textureArray[ti+k] = float32(preview[k] / m * textureValue)
+							}
+						}
+					}
+					visible[k] = keep(vertex)
+					if !visible[k] {
+						continue
+					}
+					b := block[k*vertexBytes:]
+					putF32(b[0:], vertex.X)
+					putF32(b[4:], vertex.Y)
+					putF32(b[8:], vertex.Z)
+					putF32(b[12:], normal.X)
+					putF32(b[16:], normal.Y)
+					putF32(b[20:], normal.Z)
+					putF32(b[24:], index2radians(float64(uIndex-startUIndex), endUIndex-startUIndex)/pi/2)
+					putF32(b[28:], vCoord)
+				}
+			}
+		})
+		for k := 0; k < (blockEnd-blockStart)*nCols; k++ {
+			if !visible[k] {
+				vertexIndicies[blockStart*nCols+k] = -1
 				continue
 			}
-			normal := uvIndexToNormal(uIndex, vIndex, nU, nV, t)
-			vertexIndicies[uIndex][vIndex] = int32(numVerticies)
+			vertexIndicies[blockStart*nCols+k] = int32(numVerticies)
 			numVerticies++
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(vertex.X))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(vertex.Y))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(vertex.Z))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(normal.X))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(normal.Y))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(normal.Z))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(index2radians(float64(uIndex-startUIndex), endUIndex-startUIndex)/pi/2))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(index2radians(float64(vIndex-startVIndex), endVIndex-startVIndex)/pi/2))
+			PlyDataBuffered.Write(block[k*vertexBytes : (k+1)*vertexBytes])
 		}
 	}
 	envmapArray := []float32{}
-	blendArray := []float32{}
-	textureArray := []float32{}
 	numFaces := 0
-	for vIndex := startVIndex; vIndex < endVIndex; vIndex++ {
-		for uIndex := startUIndex; uIndex < endUIndex; uIndex++ {
-			u := float64(uIndex) / float64(nU) * 2 * pi
-			v := float64(vIndex) / float64(nV) * 2 * pi
-			loc := uv2xyz(u, v, t).Scaled(2 * pi)
-			// blendValue := float32((.5-cos(v/2-.7*sin(v))/2)*(.01*pow(spow(shapeTexture(3, 2, t, loc), pow(strength(5, t), 4))/2+.5, pow(strength(7, t), 4))))
-			blendValue := float32(pow(spow(shapeTexture(2, 1, t, loc), 10)/2+.5, 10))
-			blendArray = append(blendArray, blendValue, blendValue, blendValue)
-			textureValue := pow(spow(shapeTexture(1, .75-cos(41*t)*.5, t, loc), .1)/2+.5, pow(10, sin(29*t)))
-			if frameNumber%2 == 1 {
-				textureValue = 1 - textureValue
-			}
-			textureArray = append(
-				textureArray,
-				float32(pow(textureValue, pow(2, cos(11*t)))),
-				float32(pow(textureValue, pow(2, sin(7*t)))),
-				float32(pow(textureValue, pow(2, -cos(5*t)))))
-			topRight := vertexIndicies[uIndex][vIndex]
-			topLeft := vertexIndicies[uIndex+1][vIndex]
-			botRight := vertexIndicies[uIndex][vIndex+1]
-			botLeft := vertexIndicies[uIndex+1][vIndex+1]
+	var faceBuf [26]byte
+	faceBuf[0], faceBuf[13] = 3, 3
+	for r := 0; r < texRows; r++ {
+		for col := 0; col < texCols; col++ {
+			topRight := vertexIndicies[r*nCols+col]
+			topLeft := vertexIndicies[r*nCols+col+1]
+			botRight := vertexIndicies[(r+1)*nCols+col]
+			botLeft := vertexIndicies[(r+1)*nCols+col+1]
 			if topRight == -1 || topLeft == -1 || botRight == -1 || botLeft == -1 {
 				continue
 			}
-			binary.Write(PlyDataBuffered, binary.LittleEndian, byte(3))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, topRight)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, botLeft)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, topLeft)
-			numFaces++
-			binary.Write(PlyDataBuffered, binary.LittleEndian, byte(3))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, topRight)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, botRight)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, botLeft)
-			numFaces++
+			binary.LittleEndian.PutUint32(faceBuf[1:], uint32(topRight))
+			binary.LittleEndian.PutUint32(faceBuf[5:], uint32(botLeft))
+			binary.LittleEndian.PutUint32(faceBuf[9:], uint32(topLeft))
+			binary.LittleEndian.PutUint32(faceBuf[14:], uint32(topRight))
+			binary.LittleEndian.PutUint32(faceBuf[18:], uint32(botRight))
+			binary.LittleEndian.PutUint32(faceBuf[22:], uint32(botLeft))
+			PlyDataBuffered.Write(faceBuf[:])
+			numFaces += 2
 		}
 	}
 	for vIndex := 0; vIndex < envSize; vIndex++ {
 		for uIndex := 0; uIndex < envSize; uIndex++ {
 			u := float64(uIndex) / float64(envSize) * 2 * pi
 			v := float64(vIndex) / float64(envSize) * pi
-			power := 2 * pow(10, sin(5*t)/2+.5)
+			power := 2 * pow(10, sin(73*t+1.9)/2+.5)
 			envmapValue := float32(pow(sin(u/2), power) * pow(sin(v), power))
 			envmapArray = append(envmapArray, envmapValue, envmapValue, envmapValue)
 		}
@@ -484,32 +928,28 @@ end_header
 	rgbe.Encode(blend, endUIndex-startUIndex, endVIndex-startVIndex, blendArray)
 	texture, _ := os.Create(texturePath)
 	rgbe.Encode(texture, endUIndex-startUIndex, endVIndex-startVIndex, textureArray)
+	writePFM("mitsuba.blend.pfm", texCols, texRows, weightArray)
+	writePFM("mitsuba.thickness.pfm", texCols, texRows, thicknessArray)
 	sensorFile, _ := os.Create("sensor.xml")
 
 	type sensor struct {
-		Camera    geom.Vec
-		LookAt    geom.Vec
-		Distance  float64
-		MinZ      float64
-		FOV       float64
-		Aperture  float64
-		Height    int
-		Width     int
-		Samples   int
-		RowHeight int
-		Scale     float64
-		G         float64
-		Red       float64
-		Green     float64
-		Blue      float64
-		Red2      float64
-		Green2    float64
-		Blue2     float64
-		EnvX      float64
-		EnvY      float64
-		EnvZ      float64
-		Weight1   int
-		Weight2   int
+		Camera  geom.Vec
+		LookAt  geom.Vec
+		FOV     float64
+		Height  int
+		Width   int
+		Samples int
+		EnvX    float64
+		EnvY    float64
+		EnvZ    float64
+		BSDF    string
+		IntIOR  float64
+		FilmIOR float64
+		Abbe    float64
+		Albedo  float64
+		SigmaT  float64
+		G       float64
+		Back    string
 	}
 	sensorTemplate, _ := template.New("some template").Parse(`
 <scene version="2.0.0">
@@ -541,87 +981,75 @@ end_header
             <rotate value="0, 0, 1" angle="{{ .EnvZ }}"/>
         </transform>
     </emitter>
-        <integrator type="path">
+	<integrator type="nanscrub">
+        <integrator type="volpathmis">
+            <integer name="max_depth" value="16"/>
         </integrator>
+	</integrator>
+    <medium id="medium1" type="homogeneous">
+        <float name="albedo" value="{{ .Albedo }}"/>
+        <float name="sigma_t" value="{{ .SigmaT }}"/>
+        <phase type="hg">
+            <float name="g" value="{{ .G }}"/>
+        </phase>
+    </medium>
+   <shape type="shapegroup" id="cloth">
    <shape type="ply">
         <string name="filename" value="mitsuba.ply"/>
 		<bsdf type="blendbsdf">
-			<float name="weight" value="{{ .Weight1 }}"/>
-			<bsdf type="blendbsdf">
-				<float name="weight" value="{{ .Weight2 }}"/>
-				 <bsdf type="twosided">
-					<bsdf type="conductor">
-						<texture type="bitmap" name="eta">
-							<string name="filename" value="mitsuba.texture.rgbe"/>
-						</texture>
-						<texture type="bitmap" name="k">
-							<string name="filename" value="mitsuba.texture.rgbe"/>
-						</texture>
-					</bsdf>
-				 </bsdf>
-				 <bsdf type="twosided">
-					<bsdf type="conductor">
-						<texture type="bitmap" name="eta">
-							<string name="filename" value="mitsuba.blend.rgbe"/>
-						</texture>
-						<texture type="bitmap" name="k">
-							<string name="filename" value="mitsuba.blend.rgbe"/>
-						</texture>
-					</bsdf>
-				 </bsdf>
+			<texture type="bitmap" name="weight">
+				<string name="filename" value="mitsuba.blend.pfm"/>
+				<boolean name="raw" value="true"/>
+			</texture>
+			<bsdf type="{{ .BSDF }}">
+				<float name="int_ior" value="{{ .IntIOR }}"/>
+				<float name="ext_ior" value="1"/>
+				<float name="abbe" value="{{ .Abbe }}"/>
 			</bsdf>
-			<bsdf type="blendbsdf">
-				<float name="weight" value="{{ .Weight2 }}"/>
-				 <bsdf type="twosided">
-					<bsdf type="conductor">
-						<texture type="bitmap" name="eta">
-							<string name="filename" value="mitsuba.texture.rgbe"/>
-						</texture>
-						<texture type="bitmap" name="k">
-							<string name="filename" value="mitsuba.blend.rgbe"/>
-						</texture>
-					</bsdf>
-				 </bsdf>
-				 <bsdf type="twosided">
-					<bsdf type="conductor">
-						<texture type="bitmap" name="eta">
-							<string name="filename" value="mitsuba.blend.rgbe"/>
-						</texture>
-						<texture type="bitmap" name="k">
-							<string name="filename" value="mitsuba.texture.rgbe"/>
-						</texture>
-					</bsdf>
-				 </bsdf>
-			 </bsdf>
-		 </bsdf>
+			<bsdf type="{{ .BSDF }}">
+				<texture type="bitmap" name="film_thickness">
+					<string name="filename" value="mitsuba.thickness.pfm"/>
+					<boolean name="raw" value="true"/>
+				</texture>
+				<float name="film_ior" value="{{ .FilmIOR }}"/>
+				<float name="int_ior" value="{{ .IntIOR }}"/>
+				<float name="ext_ior" value="1"/>
+				<float name="abbe" value="{{ .Abbe }}"/>
+			</bsdf>
+		</bsdf>
+        <ref id="medium1" name="interior"/>
     </shape>
+   </shape>
+   <shape type="instance">
+        <ref id="cloth"/>
+   </shape>
+   <shape type="instance">
+        <ref id="cloth"/>
+        <transform name="to_world">
+            <matrix value="{{ .Back }}"/>
+        </transform>
+   </shape>
 </scene>
 `)
 
 	sensorTemplate.Execute(sensorFile, sensor{
-		cameraLoc,
-		focusPoint,
-		distance,
-		minZ,
-		c.FOV,
-		.000000000001,
-		height,
-		width,
-		samples,
-		height / numRows,
-		pow(10, sin(17*t)+2),
-		cos(19*t) * .5,
-		cos(2*t)/3 + .666,
-		sin(3*t)/3 + .666,
-		sin(5*t)/3 + .666,
-		.666 - cos(2*t)/3,
-		.666 - sin(3*t)/3,
-		.666 - sin(5*t)/3,
-		0,
-		sin(3*t) * 120,
-		sin(2*t) * 179,
-		(frameNumber / 2) % 2,
-		(frameNumber / 4) % 2,
+		Camera:  cameraLoc,
+		LookAt:  focusPoint,
+		FOV:     c.FOV,
+		Height:  height,
+		Width:   width,
+		Samples: samples,
+		EnvX:    0,
+		EnvY:    sin(23*t+.7) * 120,
+		EnvZ:    sin(31*t+2.9) * 179,
+		BSDF:    bsdfType,
+		IntIOR:  intIor,
+		FilmIOR: filmIor,
+		Abbe:    abbe,
+		Albedo:  albedo,
+		SigmaT:  sigmaT,
+		G:       g,
+		Back:    back.matrix(),
 	})
 }
 
@@ -629,10 +1057,10 @@ func main() {
 	frame := flag.Int("frame", 0, "Specify frame")
 	pixels := flag.Int("pixels", 256, "Specify height and width of generated image")
 	maxSubdivisions := flag.Int("maxsubdivisions", 1000, "Max subdivisions")
-	maxFrames := flag.Int("maxframes", 8, "Max frames")
+	maxFrames := flag.Int("maxframes", 256, "Max frames")
 	desiredTriangles := flag.Int("desiredtriangles", 0, "The desired number of triangles to render")
-	aspectRatio := flag.Float64("aspectratio", 1.0, "Aspect ratio")
-	height := flag.Int("height", 2048, "Height")
+	aspectRatio := flag.Float64("aspectratio", 13.0/19.0, "Aspect ratio")
+	height := flag.Int("height", 2432, "Height")
 	samples := flag.Int("samples", 25, "Samples")
 	numRows := flag.Int("numrows", 1, "Number rows")
 	flag.Parse()
