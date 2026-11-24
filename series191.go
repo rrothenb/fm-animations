@@ -178,49 +178,100 @@ func unitLissajousKnot(t float64, xN, yN, zN int) geom.Vec {
 	return geom.Vec(point)
 }
 
-func outerKnot(t float64) geom.Vec {
-	return torusKnot(t, 1, 0.4, 3, 2, circle)
+// The sleeve's centerline is a cable knot: a (p2, q2) torus knot wrapped
+// around a (p1, q1) torus knot, as in series186, with all four counts and the
+// radii set per frame by setKnot. torusKnot(t, R, r, p, q, path) goes q times
+// along path and p times around it.
+var (
+	p1, q1, p2, q2 int
+	// baseR and cableR are the two torus knots' tube radii, sleeveR the woven
+	// sleeve's, all before objectScale, which sizes the whole thing so its
+	// horizontal extent (1 + baseR + cableR + sleeveR) is objectExtent.
+	baseR, cableR, sleeveR, objectScale float64
+)
+
+// objectExtent is the knot's horizontal half-width, a little beyond
+// cameraPath's +-1.6 so the camera spends time both inside and outside it.
+const objectExtent = 1.8
+
+func baseKnot(x float64) geom.Vec {
+	return torusKnot(x, 1, baseR, p1, q1, circle)
 }
 
-func outerKnotMaxRadius() float64 {
-	rMax, _, _ := utils.MaxTubeRadius(outerKnot, 2*pi, 4000)
-	return rMax
+// cableKnot is the sleeve's centerline.
+func cableKnot(x float64) geom.Vec {
+	return torusKnot(x, 1, cableR, p2, q2, baseKnot).Scaled(objectScale)
 }
 
-// weave is the seamless woven sleeve on outerKnot: the (100, K) and (100, -K)
-// cables woven plain, a 2-component link. With flat .3, lift 1.1, crimp 3 at
-// 95% fill, yarn .4512 cell is where the two threads first touch (on the outside
-// of the trefoil's tightest bends, per YarnClearance); .45 clears it by ~1%.
-var weave = func() *utils.CableWeave {
-	w := utils.FitCableWeave(outerKnot, 100, .95*outerKnotMaxRadius(), .45, .3, 1.1, 20000)
-	w.Crimp = 3
-	return w
-}()
+// windingCount is a count in 2..7 from frequency f. acos(sin) is a triangle
+// wave, so the counts come up about equally often over the series.
+func windingCount(f, phase float64) int {
+	return 2 + int(min(5, 6*math.Acos(sin(f*t+phase))/pi))
+}
+
+// coprimeWith is the count in 2..7 nearest q that is coprime with p (so not
+// equal to it or a multiple of it), making the torus knot one closed strand.
+func coprimeWith(p, q int) int {
+	for d := 0; ; d++ {
+		for _, c := range []int{q + d, q - d} {
+			if c >= 2 && c <= 7 && gcd(p, c) == 1 {
+				return c
+			}
+		}
+	}
+}
+
+func gcd(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
+}
+
+// weave is the woven sleeve on cableKnot: the (N, K) and (N, -K) cables woven
+// plain, a 2-component link, in the plain layout so the sleeve can be far
+// fatter than the knot's bends and pass through itself. N is picked per frame
+// for about weaveCrossings crossings with square cells, so the weave's density
+// on screen doesn't swing with the knot's length. Yarn .45 cell, flat .3, lift
+// 1.1, crimp 3 as in the self-avoiding version; yarns now cut through each
+// other wherever the sleeve does.
+var weave *utils.CableWeave
+
+const weaveCrossings = 3200
+
+// setKnot sets the knot, sleeve and weave for time t. The sleeve is always
+// more than cableR, so it swallows the base knot and collides with itself.
+func setKnot() {
+	p1 = windingCount(7, .4)
+	q1 = coprimeWith(p1, windingCount(11, 1.3))
+	p2 = windingCount(13, 2.2)
+	q2 = coprimeWith(p2, windingCount(19, 3.1))
+	baseR = .4 + .25*sin(47*t+.8)
+	cableR = .25 + .15*sin(71*t+2.1)
+	sleeveR = cableR * pow(2, 1+.75*sin(73*t+.5))
+	objectScale = objectExtent / (1 + baseR + cableR + sleeveR)
+	weave = utils.FitPlainCableWeave(cableKnot, sleeveR*objectScale, weaveCrossings, 3, .45, .3, 1.1, 20000)
+	weave.Crimp = 3
+	centerline = make([]geom.Vec, 4000)
+	for i := range centerline {
+		centerline[i] = cableKnot(index2radians(float64(i), len(centerline)))
+	}
+	fmt.Printf("knot: (%d,%d) on (%d,%d), radii %.3f %.3f, sleeve %.3f (scale %.3f), length %.2f\n",
+		p2, q2, p1, q1, baseR, cableR, sleeveR, objectScale, weave.Length())
+	fmt.Printf("weave: N %d, K %d, %d crossings, outer %.4f\n", weave.N, weave.K, 2*weave.N*weave.K, weave.Outer())
+}
 
 // numSurfaces is how many separate tubes uv2xyz describes (s = 0..numSurfaces-1).
 const numSurfaces = 2
 
-// cameraPath wanders through and around the knot along a (3,4,5) Lissajous knot
-// sized to the object's bounding box (about +-1.6 across, +-.8 tall), with no
-// regard for whether it's inside or outside the yarns.
-// insideFOV is the FOV when the camera is inside the sleeve.
-const insideFOV = 100.0
+// outsideFOV is series186's fixed FOV; insideFOV is the FOV when the camera
+// ends up inside the sleeve, where the knot surrounds it.
+const outsideFOV, insideFOV = 30.0, 120.0
 
-// maxBackground is the fraction of the frame an outside camera's FOV may leave
-// showing background, between minFOV and maxFOV: none, even if that crops the
-// knot.
-const maxBackground, minFOV, maxFOV = 0, 10.0, 150.0
+// centerline is cableKnot as a closed polyline, for distances to the sleeve.
+var centerline []geom.Vec
 
-// centerline is outerKnot as a closed polyline, for distances to the sleeve.
-var centerline = func() []geom.Vec {
-	pts := make([]geom.Vec, 2000)
-	for i := range pts {
-		pts[i] = outerKnot(index2radians(float64(i), len(pts)))
-	}
-	return pts
-}()
-
-// centerlineDistance is p's distance from outerKnot.
+// centerlineDistance is p's distance from cableKnot.
 func centerlineDistance(p geom.Vec) float64 {
 	best := math.Inf(1)
 	for i, a := range centerline {
@@ -234,7 +285,7 @@ func centerlineDistance(p geom.Vec) float64 {
 
 // background is the fraction of camera rays, over a grid across a fov-degree
 // frame (fov along the larger axis, as Mitsuba's fov_axis="larger"), that miss
-// the sleeve, treated as a solid tube of radius weave.Outer() around outerKnot.
+// the sleeve, treated as a solid tube of radius weave.Outer() around cableKnot.
 func background(c *SLR2, fov float64) float64 {
 	const n = 64
 	tanX := tan(fov / 360 * pi)
@@ -270,36 +321,13 @@ func background(c *SLR2, fov float64) float64 {
 	return float64(misses) / n / n
 }
 
-// fillFOV is the widest FOV (between minFOV and maxFOV) that keeps the
-// background under maxBackground, so the knot fills the frame.
-func fillFOV(c *SLR2) float64 {
-	if background(c, minFOV) > maxBackground {
-		return minFOV
-	}
-	lo, hi := minFOV, maxFOV
-	if background(c, hi) <= maxBackground {
-		return hi
-	}
-	for hi-lo > .5 {
-		mid := (lo + hi) / 2
-		if background(c, mid) <= maxBackground {
-			lo = mid
-		} else {
-			hi = mid
-		}
-	}
-	return lo
-}
-
+// cameraPath is series186's orbit: once around per series, rising and falling
+// twice, at 3 to 7 (in 186's units) from the center while it's always looking.
+// 186's knot reached about 3.5 out on average; this one is objectExtent, so the
+// orbit is scaled to match, and like 186's it sometimes dips into the knot.
 func cameraPath(t float64) geom.Vec {
-	// Phases keep it off the axes when the frame count is a multiple of 4.
-	return geom.Vec{sin(3*t + .3), sin(4*t + .7), cos(5*t + 1.1)}.By(geom.Vec{1.6, 1.6, .9})
-}
-
-// focusPath runs along the centerline of thread c over the series.
-func focusPath(c int, t float64) geom.Vec {
-	p, _, _ := weave.Thread(c, t)
-	return p
+	loc, _ := circle(t).Plus(geom.Vec{0, 0, .75 + 1*sin(2*t)}).Unit()
+	return geom.Vec(loc).Scaled((5 + sin(t)*2) * objectExtent / 3.5)
 }
 
 func knot(t float64) geom.Vec {
@@ -312,31 +340,6 @@ func sphere(u, v, t float64) geom.Vec {
 		sin(v/2.0) * sin(u),
 		cos(v / 2.0),
 	}
-}
-
-func shapeTexture(f, a, t float64, loc geom.Vec) float64 {
-	loc = loc.Scaled(f * 2 * pi)
-	loc.X = abs(loc.X)
-	loc.Y = abs(loc.Y)
-	loc.Z = abs(loc.Z)
-	// strength depends only on t; compute each once rather than per term.
-	s7, s11, s19, s23, s29, s31 := strength(7, t), strength(11, t), strength(19, t), strength(23, t), strength(29, t), strength(31, t)
-	return sin(
-		a*s7*sin(a*s23*loc.Z) +
-			a*s7*sin(a*s23*loc.Y) +
-			a*s7*sin(a*s23*loc.X) +
-			a*s11*sin(a*s19*2*loc.X+a*s29*sin(a*s31*3*loc.Y)) +
-			a*s11*sin(a*s19*2*loc.X+a*s29*sin(a*s31*3*loc.Z)) +
-			a*s11*sin(a*s19*2*loc.Y+a*s29*sin(a*s31*3*loc.X)) +
-			a*s11*sin(a*s19*2*loc.Y+a*s29*sin(a*s31*3*loc.Z)) +
-			a*s11*sin(a*s19*2*loc.Z+a*s29*sin(a*s31*3*loc.X)) +
-			a*s11*sin(a*s19*2*loc.Z+a*s29*sin(a*s31*3*loc.Y)) +
-			a*s11*sin(a*s19*2*loc.X-a*s29*sin(a*s31*3*loc.Y)) +
-			a*s11*sin(a*s19*2*loc.X-a*s29*sin(a*s31*3*loc.Z)) +
-			a*s11*sin(a*s19*2*loc.Y-a*s29*sin(a*s31*3*loc.X)) +
-			a*s11*sin(a*s19*2*loc.Y-a*s29*sin(a*s31*3*loc.Z)) +
-			a*s11*sin(a*s19*2*loc.Z-a*s29*sin(a*s31*3*loc.X)) +
-			a*s11*sin(a*s19*2*loc.Z-a*s29*sin(a*s31*3*loc.Y)))
 }
 
 func cube(u, v, t float64) geom.Vec {
@@ -352,16 +355,37 @@ func shape(u, v, t float64) geom.Vec {
 	return cube(u, v, t)
 }
 
-// filmPattern is the film-thickness texture (0..1) at loc, a point on the
-// yarn surface already scaled by 2pi. Its sharpness sweeps from nearly a step
-// (exponent .1) to soft, with 0 the most common value (exponent 10).
-func filmPattern(loc geom.Vec) float64 {
-	sharpness := pow(10, sin(43*t+2.3))
-	value := pow(spow(shapeTexture(1, .75-cos(41*t)*.5, t, loc), sharpness)/2+.5, pow(10, sin(29*t)))
-	if frameNumber%2 == 1 {
-		value = 1 - value
-	}
-	return value
+// blendPattern is the blendbsdf weight (0..1) at p, a point on a yarn:
+// series186's blendValue, evaluated in 186's units (base torus radius 1) by
+// undoing objectScale, so its features are the same size relative to the knot.
+func blendPattern(p geom.Vec) float64 {
+	loc := p.Scaled(1 / objectScale)
+	inner := texture186(pow(10, cos(79*t+.6)-1), loc.X, loc.Y, loc.Z)
+	return shaper(texture186(1+.01*inner, loc.X, loc.Y, loc.Z), sin(83*t+1.9), 0)/2 + .5
+}
+
+// texture186 is series186's texture, with its strength.
+func texture186(a, x, y, z float64) float64 {
+	x = x * 2 * pi
+	y = y * 2 * pi
+	z = z * 2 * pi
+	return sin(
+		x + y +
+			a*strength186(.1+2*t)*sin(x+a*strength186(.2+3*t)*sin(x)) +
+			a*strength186(.3+5*t)*sin(y+a*strength186(.4+7*t)*sin(y)) +
+			a*strength186(.5+5*t)*sin(z+a*strength186(.6+7*t)*sin(z)) +
+			a*strength186(.7+11*t)*sin(2*x+3*y) +
+			a*strength186(.8+13*t)*sin(2*y-3*z) +
+			a*strength186(.9+17*t)*sin(3*z-5*x))
+}
+
+func strength186(x float64) float64 {
+	return sin(x)*.75 + 1.25
+}
+
+// shaper is series186's: bounded [-1, 1], sharpness 10^a, exponent 10^b.
+func shaper(x, a, b float64) float64 {
+	return spow(pow(x/2+.5, pow(10, a))*2-1, pow(10, b))
 }
 
 // uv2xyz: the weave's two yarns, u around each yarn, v along it. u is the
@@ -402,6 +426,7 @@ func surfaceNormal(s int, u, v float64) geom.Dir {
 // still get rings. Rings placed evenly in it turn the surface by equal angles,
 // which puts them where the yarn bends to dive under its neighbour.
 const minRingSpacing = 4 // weave cells
+const maxSampleTurn = .1 // radians
 
 func ringDensity() (table [numSurfaces][]float64, perimeter, length float64) {
 	n := 2 * weave.N * weave.K * 32
@@ -417,7 +442,10 @@ func ringDensity() (table [numSurfaces][]float64, perimeter, length float64) {
 			d1 := p1.Minus(pm).Scaled(1 / (2 * h))
 			d2 := p1.Minus(p0.Scaled(2)).Plus(pm).Scaled(1 / (h * h))
 			speed := d1.Len()
-			density[i] = d1.Cross(d2).Len()/(speed*speed) + floor*speed
+			// Where the plain weave folds over on the inside of a bend the yarn
+			// has cusps; cap each sample's turning at maxSampleTurn so the
+			// spikes there don't take most of the rings.
+			density[i] = min(d1.Cross(d2).Len()/(speed*speed), maxSampleTurn*float64(n)/(2*pi)) + floor*speed
 		})
 		table[s] = make([]float64, n+1)
 		for i := 0; i < n; i++ {
@@ -484,15 +512,15 @@ func index2radians(index float64, n int) float64 {
 	return index / float64(n) * pi * 2
 }
 
-
 func renderSurfaces(frame int, pixels int, maxSubdivisions int, dt float64, desiredTriangles int, aspectRatio float64, height int, samples int, numRows int) {
 	frameNumber = frame
 	width := int(aspectRatio * float64(height))
 	t = float64(frameNumber) * dt
+	setKnot()
 	envSize := int(pow(float64(desiredTriangles), .5))
 	cameraLoc := cameraPath(t)
-	// Alternate threads every frame.
-	focusPoint := focusPath(frameNumber%2, t)
+	// Like 186, always looking at the center.
+	focusPoint := geom.Vec{0, 0, 0}
 	c := NewSLR2().MoveTo(cameraLoc).LookAt(focusPoint)
 	c.AspectRatio = aspectRatio
 	if centerlineDistance(cameraLoc) < weave.Outer() {
@@ -500,7 +528,7 @@ func renderSurfaces(frame int, pixels int, maxSubdivisions int, dt float64, desi
 		c.FOV = insideFOV
 		fmt.Printf("camera inside the sleeve, fov: %v\n", c.FOV)
 	} else {
-		c.FOV = fillFOV(c)
+		c.FOV = outsideFOV
 		fmt.Printf("camera outside the sleeve, fov: %v (background %.1f%%)\n", c.FOV, 100*background(c, c.FOV))
 	}
 	fmt.Printf("fov: %v\n", c.FOV)
@@ -537,12 +565,11 @@ func renderSurfaces(frame int, pixels int, maxSubdivisions int, dt float64, desi
 	}
 	// The textures are independent of the mesh: surface s owns the band of rows
 	// [s, s+1]/numSurfaces, so its v texture coordinate is squeezed into it. The
-	// previews (data/N.texture.rgbe, data/N.blend.rgbe) have their long side
-	// capped at JPEG's 65500 so run.sh can convert them to view. The film
-	// thickness Mitsuba reads (mitsuba.film.pfm) is single-channel float with
-	// square-ish texels, texelsPerTriangle per triangle of the mesh (1.35G, 5.4
-	// GB, at 150M triangles): the pattern is nearly a step, so its contours are
-	// only as smooth as the texels are small.
+	// preview (data/N.blend.rgbe) has its long side capped at JPEG's 65500 so
+	// run.sh can convert it to view. The blend weight Mitsuba reads
+	// (mitsuba.blend.pfm) is single-channel float with square-ish texels,
+	// texelsPerTriangle per triangle of the mesh (1.35G, 5.4 GB, at 150M
+	// triangles), so sharp contours in the pattern stay smooth.
 	const texelsPerTriangle = 9
 	const maxTexSize = 65500
 	texCols := int(min(float64(nU), maxTexSize))
@@ -595,45 +622,41 @@ func renderSurfaces(frame int, pixels int, maxSubdivisions int, dt float64, desi
 	envmapArray := []float32{}
 	// Gray: rgbe always has 3 channels; Mitsuba reads equal ones as that value.
 	blendArray := make([]float32, numSurfaces*texRows*texCols*3)
-	textureArray := make([]float32, numSurfaces*texRows*texCols*3)
 	parallelFor(numSurfaces*texRows*texCols, func(i int) {
 		s, row, col := i/(texRows*texCols), i/texCols%texRows, i%texCols
 		// Sample the 3D textures at the texel's center on the yarn.
 		u := index2radians(float64(col)+.5, texCols)
 		v := index2radians(float64(row)+.5, texRows)
-		loc := weave.Tube(s, u, v).Scaled(2 * pi)
-		blendValue := float32(pow(spow(shapeTexture(2, 1, t, loc), 10)/2+.5, 10))
-		textureValue := float32(filmPattern(loc))
+		blendValue := float32(blendPattern(weave.Tube(s, u, v)))
 		for k := 0; k < 3; k++ {
 			blendArray[3*i+k] = blendValue
-			textureArray[3*i+k] = textureValue
 		}
 	})
 	// Square texels: columns over the cross-section's perimeter, rows over the
 	// yarn's length.
 	texels := float64(texelsPerTriangle * numFaces / numSurfaces)
-	filmCols := int(sqrt(texels * perimeter / length))
-	filmRows := int(texels / float64(filmCols))
-	fmt.Printf("film: %v x %v\n", filmCols, numSurfaces*filmRows)
+	blendCols := int(sqrt(texels * perimeter / length))
+	blendRows := int(texels / float64(blendCols))
+	fmt.Printf("blend: %v x %v\n", blendCols, numSurfaces*blendRows)
 	// PFM rows run bottom to top (Mitsuba flips them back on reading), so file
-	// row j is texture row numSurfaces*filmRows-1-j.
+	// row j is texture row numSurfaces*blendRows-1-j.
 	// Each texel is the pattern's average over the texel, not its value at the
 	// center: a near-step pattern then stores how much of the texel is on each
 	// side, and bilinear filtering puts the contour between texels instead of
 	// along their edges. 2x2 samples first; if they differ by a jump rather than
 	// a gentle slope (whose 2x2 average is already accurate) the texel holds an
-	// edge and gets filmSupersample^2 samples.
-	const filmSupersample = 4
-	filmData := make([]byte, numSurfaces*filmRows*filmCols*4)
-	parallelFor(numSurfaces*filmRows*filmCols, func(i int) {
-		s, row, col := i/(filmRows*filmCols), i/filmCols%filmRows, i%filmCols
+	// edge and gets blendSupersample^2 samples.
+	const blendSupersample = 4
+	blendData := make([]byte, numSurfaces*blendRows*blendCols*4)
+	parallelFor(numSurfaces*blendRows*blendCols, func(i int) {
+		s, row, col := i/(blendRows*blendCols), i/blendCols%blendRows, i%blendCols
 		average := func(n int) (mean, spread float64) {
 			lo, hi := math.Inf(1), math.Inf(-1)
 			for a := 0; a < n; a++ {
 				for b := 0; b < n; b++ {
-					u := index2radians(float64(col)+(float64(a)+.5)/float64(n), filmCols)
-					v := index2radians(float64(row)+(float64(b)+.5)/float64(n), filmRows)
-					value := filmPattern(weave.Tube(s, u, v).Scaled(2 * pi))
+					u := index2radians(float64(col)+(float64(a)+.5)/float64(n), blendCols)
+					v := index2radians(float64(row)+(float64(b)+.5)/float64(n), blendRows)
+					value := blendPattern(weave.Tube(s, u, v))
 					mean += value
 					lo, hi = math.Min(lo, value), math.Max(hi, value)
 				}
@@ -642,10 +665,10 @@ func renderSurfaces(frame int, pixels int, maxSubdivisions int, dt float64, desi
 		}
 		value, spread := average(2)
 		if spread > .25 {
-			value, _ = average(filmSupersample)
+			value, _ = average(blendSupersample)
 		}
-		j := (numSurfaces*filmRows-1-(s*filmRows+row))*filmCols + col
-		binary.LittleEndian.PutUint32(filmData[4*j:], math.Float32bits(float32(value)))
+		j := (numSurfaces*blendRows-1-(s*blendRows+row))*blendCols + col
+		binary.LittleEndian.PutUint32(blendData[4*j:], math.Float32bits(float32(value)))
 	})
 	for vIndex := 0; vIndex < envSize; vIndex++ {
 		for uIndex := 0; uIndex < envSize; uIndex++ {
@@ -677,7 +700,6 @@ end_header
 	plyHeaderPath := fmt.Sprintf("data/%v.header.ply", frameNumber)
 	envPath := fmt.Sprintf("data/%v.rgbe", frameNumber)
 	blendPath := fmt.Sprintf("data/%v.blend.rgbe", frameNumber)
-	texturePath := fmt.Sprintf("data/%v.texture.rgbe", frameNumber)
 	plyHeader, _ := os.Create(plyHeaderPath)
 	mesh := MeshType{}
 	mesh.NumVertices = numVerticies
@@ -687,12 +709,10 @@ end_header
 	rgbe.Encode(envmap, envSize, envSize, envmapArray)
 	blend, _ := os.Create(blendPath)
 	rgbe.Encode(blend, texCols, numSurfaces*texRows, blendArray)
-	texture, _ := os.Create(texturePath)
-	rgbe.Encode(texture, texCols, numSurfaces*texRows, textureArray)
-	film, _ := os.Create("mitsuba.film.pfm")
-	fmt.Fprintf(film, "Pf\n%d %d\n-1.0\n", filmCols, numSurfaces*filmRows)
-	film.Write(filmData)
-	film.Close()
+	blendFile, _ := os.Create("mitsuba.blend.pfm")
+	fmt.Fprintf(blendFile, "Pf\n%d %d\n-1.0\n", blendCols, numSurfaces*blendRows)
+	blendFile.Write(blendData)
+	blendFile.Close()
 	sensorFile, _ := os.Create("sensor.xml")
 
 	type sensor struct {
@@ -717,7 +737,6 @@ end_header
 		EnvX          float64
 		EnvY          float64
 		EnvZ          float64
-		BSDF          string
 		IntIOR        float64
 		ExtIOR        float64
 		FilmIOR       float64
@@ -768,67 +787,54 @@ end_header
     </medium>
    <shape type="ply">
         <string name="filename" value="mitsuba.ply"/>
-		<bsdf type="{{ .BSDF }}">
-			<float name="int_ior" value="{{ .IntIOR }}"/>
-			<float name="ext_ior" value="{{ .ExtIOR }}"/>
-			<float name="abbe" value="{{ .Abbe }}"/>
-			<float name="film_ior" value="{{ .FilmIOR }}"/>
-			<float name="film_thickness_scale" value="{{ .FilmThickness }}"/>
-			<texture type="bitmap" name="film_thickness">
-				<string name="filename" value="mitsuba.film.pfm"/>
+		<bsdf type="blendbsdf">
+			<texture type="bitmap" name="weight">
+				<string name="filename" value="mitsuba.blend.pfm"/>
 				<boolean name="raw" value="true"/>
 			</texture>
+			<bsdf type="thindielectric">
+				<float name="film_thickness" value="{{ .FilmThickness }}"/>
+				<float name="film_ior" value="{{ .FilmIOR }}"/>
+				<float name="int_ior" value="{{ .IntIOR }}"/>
+				<float name="ext_ior" value="{{ .ExtIOR }}"/>
+				<float name="abbe" value="{{ .Abbe }}"/>
+			</bsdf>
+			<bsdf type="thindielectric">
+				<float name="int_ior" value="{{ .IntIOR }}"/>
+				<float name="ext_ior" value="{{ .ExtIOR }}"/>
+				<float name="abbe" value="{{ .Abbe }}"/>
+			</bsdf>
 		</bsdf>
         <ref id="medium1" name="interior"/>
     </shape>
 </scene>
 `)
 
-	// Even frames are a solid dielectric, odd frames a thindielectric shell.
-	bsdf := "dielectric"
-	if frameNumber%2 == 1 {
-		bsdf = "thindielectric"
-	}
-	// IORs span common transparent solids, from ice / fluoropolymer (1.3)
-	// through glasses and plastics to diamond (2.42). The object's is swapped
-	// inside/outside every other pair of frames so both thindielectric and
-	// dielectric see eta above and below 1.
-	// Each sweep gets its own phase: with few frames (t = k*2pi/maxFrames) the
-	// frequencies alias onto a handful of patterns and would move in lockstep.
-	intIor := 1.86 + sin(23*t)*.56
+	// Material as series186: a blend of a thin-film thindielectric and a plain
+	// one, with an index barely above 1 (1.0001 to 1.01, geometrically around
+	// 1.001), swapped inside/outside on odd frames.
+	intIor := 1 + pow(10, cos(23*t+.3)-3)
 	extIor := 1.0
-	if (frameNumber/2)%2 == 1 {
+	if frameNumber%2 == 1 {
 		extIor = intIor
 		intIor = 1.0
 	}
-	// The film needs index contrast on both its faces to interfere, so it sweeps
-	// the same 1.3-2.42 range minus a band of filmGap around the object's IOR
-	// (the 1.0 side is always far enough).
-	const filmGap = .3
-	n := max(intIor, extIor)
-	below := max(0, n-filmGap-1.3)
-	above := max(0, 2.42-(n+filmGap))
-	x := (sin(31*t+1.2)/2 + .5) * (below + above)
-	filmIor := 1.3 + x
-	if x > below {
-		filmIor = n + filmGap + (x - below)
-	}
-	// Abbe from 10 (beyond the densest flints) to 250 (beyond fluorite),
-	// geometrically around 50.
-	abbe := 50 * pow(5, sin(37*t+3.6))
-	// Medium: albedo (scattering / extinction) from 0, all absorption, to 1, all
-	// scattering. sigma_t (extinction per unit length) from .1 to 1000: a yarn is
-	// ~.01 across, so its optical depth runs from .001 (clear) to 10 (opaque).
-	// g from back- to forward-scattering.
+	// The film's optical thickness n*d sweeps 100-750 nm, the vivid orders; its
+	// index is picked for the look, and d follows.
+	opticalThickness := 100 + (sin(67*t+5.4)/2+.5)*650
+	filmIor := 1.8 + sin(31*t+1.2)*.7
+	filmThickness := opticalThickness / filmIor
+	// Dispersion strength (delta n) from subtle to flint-like fire; the Abbe
+	// number follows from it and the index.
+	dispStrength := .005 + (sin(37*t+3.6)/2+.5)*.020
+	abbe := (max(intIor, extIor) - 1) / dispStrength
+	// Medium: albedo 0 to 1, sigma_t 1e-8 to 1, g from back- to forward-scattering.
 	albedo := sin(53*t+6)/2 + .5
-	sigmaT := pow(10, sin(59*t+.9)*2+1)
-	g := sin(61*t+3.1) * .99
+	sigmaT := pow(10, sin(59*t+.9)*4-4)
+	g := cos(61*t+3.1) * .95
 	fmt.Printf("albedo: %v, sigma_t: %v, g: %v\n", albedo, sigmaT, g)
-	// mitsuba.film.pfm is in [0, 1]; its max maps to an optical thickness
-	// (film_ior * nm) swept through the vivid interference orders, 150 to 800 nm.
-	filmThickness := (475 + sin(67*t+5.4)*325) / filmIor
-	fmt.Printf("bsdf: %v, int_ior: %v, ext_ior: %v, film_ior: %v, abbe: %v, film max: %v nm (optical %v)\n",
-		bsdf, intIor, extIor, filmIor, abbe, filmThickness, filmThickness*filmIor)
+	fmt.Printf("int_ior: %v, ext_ior: %v, film_ior: %v, film: %v nm (optical %v), dispersion: %v, abbe: %v\n",
+		intIor, extIor, filmIor, filmThickness, opticalThickness, dispStrength, abbe)
 
 	sensorTemplate.Execute(sensorFile, sensor{
 		cameraLoc,
@@ -849,10 +855,10 @@ end_header
 		.666 - cos(2*t)/3,
 		.666 - sin(3*t)/3,
 		.666 - sin(5*t)/3,
-		0,
-		sin(3*t) * 120,
-		sin(2*t) * 179,
-		bsdf,
+		// Envmap rotations as series186: each axis swept +-179 degrees.
+		sin(89*t+.2) * 179,
+		sin(97*t+1.7) * 179,
+		sin(101*t+2.9) * 179,
 		intIor,
 		extIor,
 		filmIor,
@@ -870,7 +876,7 @@ func main() {
 	maxFrames := flag.Int("maxframes", 256, "Max frames")
 	desiredTriangles := flag.Int("desiredtriangles", 0, "The desired number of triangles to render")
 	aspectRatio := flag.Float64("aspectratio", 1.0, "Aspect ratio")
-	height := flag.Int("height", 6144, "Height")
+	height := flag.Int("height", 4096, "Height")
 	samples := flag.Int("samples", 1024, "Samples")
 	numRows := flag.Int("numrows", 1, "Number rows")
 	flag.Parse()

@@ -453,8 +453,8 @@ end_header
         </sampler>
 
         <film type="hdrfilm" id="film">
-            <integer name="width" value="2560"/>
-            <integer name="height" value="2560"/>
+            <integer name="width" value="6144"/>
+            <integer name="height" value="6144"/>
             <rfilter type="lanczos"/>
         </film>
     </sensor>
