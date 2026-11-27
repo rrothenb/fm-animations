@@ -606,6 +606,125 @@ func backInstanceTransform(cam geom.Vec, underside bool, gap, m float64) (back a
 	return
 }
 
+// ---- View camera focus ----
+//
+// The fork's viewcamera rotates the plane of focus itself when the lens
+// standard is tilted/swung (Scheimpflug), so it can lie on the front cloth's
+// mid-plane even though the cloth is tilted to the view. Chief rays still pass
+// through the lens centre, so the framing is the same as a pinhole's.
+
+type mat3 [3][3]float64
+
+func (a mat3) mul(b mat3) (c mat3) {
+	for i := 0; i < 3; i++ {
+		for j := 0; j < 3; j++ {
+			for k := 0; k < 3; k++ {
+				c[i][j] += a[i][k] * b[k][j]
+			}
+		}
+	}
+	return
+}
+
+func (a mat3) apply(v geom.Vec) geom.Vec {
+	return geom.Vec{
+		a[0][0]*v.X + a[0][1]*v.Y + a[0][2]*v.Z,
+		a[1][0]*v.X + a[1][1]*v.Y + a[1][2]*v.Z,
+		a[2][0]*v.X + a[2][1]*v.Y + a[2][2]*v.Z,
+	}
+}
+
+func (a mat3) transpose() (t mat3) {
+	for i := 0; i < 3; i++ {
+		for j := 0; j < 3; j++ {
+			t[i][j] = a[j][i]
+		}
+	}
+	return
+}
+
+// rotX and rotY are Mitsuba's right-handed rotate(axis, degrees).
+func rotX(deg float64) mat3 {
+	s, c := math.Sincos(deg * pi / 180)
+	return mat3{{1, 0, 0}, {0, c, -s}, {0, s, c}}
+}
+
+func rotY(deg float64) mat3 {
+	s, c := math.Sincos(deg * pi / 180)
+	return mat3{{c, 0, s}, {0, 1, 0}, {-s, 0, c}}
+}
+
+// lookatToWorld is Mitsuba's <lookat>: camera +x = left, +y = up, +z = forward.
+func lookatToWorld(origin, target, up geom.Vec) mat3 {
+	dir := unit(target.Minus(origin))
+	left := unit(up.Cross(dir))
+	newUp := dir.Cross(left)
+	return mat3{{left.X, newUp.X, dir.X}, {left.Y, newUp.Y, dir.Y}, {left.Z, newUp.Z, dir.Z}}
+}
+
+// normPlane scales n·p + d = 0 to unit n with d < 0 (the lens, at the
+// origin, on the negative side).
+func normPlane(n geom.Vec, d float64) (geom.Vec, float64) {
+	l := n.Len()
+	n, d = n.Scaled(1/l), d/l
+	if d > 0 {
+		n, d = n.Scaled(-1), -d
+	}
+	return n, d
+}
+
+// conjugatePlane is the viewcamera plugin's closed-form plane of focus, in
+// camera space, with only front tilt/swing (degrees) and bellows b.
+func conjugatePlane(f, b, tilt, swing float64) (geom.Vec, float64) {
+	R := rotY(swing).mul(rotX(tilt))
+	Rinv := R.transpose()
+	filmP := Rinv.apply(geom.Vec{0, 0, -b})
+	filmN := Rinv.apply(geom.Vec{0, 0, 1})
+	k := filmN.Dot(filmP)
+	n := geom.Vec{-f * filmN.X, -f * filmN.Y, -f*filmN.Z - k}
+	return normPlane(R.apply(n), f*k)
+}
+
+// solveFocus finds the front tilt, swing (degrees) and bellows that put the
+// plane of focus on the camera-space plane n·p + d = 0, by Newton's method.
+func solveFocus(f float64, n geom.Vec, d float64) (tilt, swing, b, residual float64) {
+	n, d = normPlane(n, d)
+	resid := func(x [3]float64) [3]float64 {
+		cn, cd := conjugatePlane(f, x[2], x[0], x[1])
+		return [3]float64{cn.X - n.X, cn.Y - n.Y, cd - d}
+	}
+	axial := -d / n.Z // distance along the axis to the plane
+	x := [3]float64{0, 0, 1 / (1/f - 1/axial)}
+	for iter := 0; iter < 50; iter++ {
+		r := resid(x)
+		var J mat3
+		steps := [3]float64{1e-6, 1e-6, 1e-9}
+		for j := 0; j < 3; j++ {
+			xp, xm := x, x
+			xp[j] += steps[j]
+			xm[j] -= steps[j]
+			rp, rm := resid(xp), resid(xm)
+			for i := 0; i < 3; i++ {
+				J[i][j] = (rp[i] - rm[i]) / (2 * steps[j])
+			}
+		}
+		// Solve J·dx = r (Cramer's rule).
+		det := func(m mat3) float64 {
+			return m[0][0]*(m[1][1]*m[2][2]-m[1][2]*m[2][1]) - m[0][1]*(m[1][0]*m[2][2]-m[1][2]*m[2][0]) + m[0][2]*(m[1][0]*m[2][1]-m[1][1]*m[2][0])
+		}
+		D := det(J)
+		for j := 0; j < 3; j++ {
+			Jj := J
+			for i := 0; i < 3; i++ {
+				Jj[i][j] = r[i]
+			}
+			x[j] -= det(Jj) / D
+		}
+	}
+	r := resid(x)
+	return x[0], x[1], x[2], math.Max(abs(r[0]), math.Max(abs(r[1]), abs(r[2])))
+}
+
 type scanStats struct {
 	numTriangles             int
 	uHistogram, vHistogram   [101]int
@@ -930,34 +1049,61 @@ end_header
 	rgbe.Encode(texture, endUIndex-startUIndex, endVIndex-startVIndex, textureArray)
 	writePFM("mitsuba.blend.pfm", texCols, texRows, weightArray)
 	writePFM("mitsuba.thickness.pfm", texCols, texRows, thicknessArray)
+	// View camera: plane of focus on the front cloth's mid-plane (halfway up
+	// the folds), aperture sized so the front's fold crests and troughs (±.05
+	// off that plane) blur frontBlur of the frame width. The back copy, .1-.3
+	// off the plane, blurs 2-6 times as much.
+	const focalLength = .05
+	const foldMid = .05
+	const frontBlur = 1.5 / 2048
+	toWorld := lookatToWorld(cameraLoc, focusPoint, geom.Vec{1, 1, 0})
+	camN := toWorld.transpose().apply(geom.Vec{0, 0, 1})
+	camD := cameraLoc.Z - foldMid
+	frontTilt, frontSwing, bellows, focusResidual := solveFocus(focalLength, camN, camD)
+	pn, pd := normPlane(camN, camD)
+	axial := -pd / pn.Z
+	tanHalf := tan(c.FOV / 360 * pi)
+	filmWidth := 2 * bellows * tanHalf // fov_axis "larger", as thinlens had
+	if aspectRatio < 1 {
+		filmWidth *= aspectRatio
+	}
+	frameWidth := 2 * axial * tanHalf
+	apertureRadius := frontBlur * frameWidth * axial / (2 * foldMid)
+	fmt.Printf("viewcamera: tilt %v, swing %v, bellows %v, film width %v, axial focus %v, aperture %v (f/%.2f), residual %v\n",
+		frontTilt, frontSwing, bellows, filmWidth, axial, apertureRadius, focalLength/(2*apertureRadius), focusResidual)
+
 	sensorFile, _ := os.Create("sensor.xml")
 
 	type sensor struct {
-		Camera  geom.Vec
-		LookAt  geom.Vec
-		FOV     float64
-		Height  int
-		Width   int
-		Samples int
-		EnvX    float64
-		EnvY    float64
-		EnvZ    float64
-		BSDF    string
-		IntIOR  float64
-		FilmIOR float64
-		Abbe    float64
-		Albedo  float64
-		SigmaT  float64
-		G       float64
-		Back    string
+		Camera                                                           geom.Vec
+		LookAt                                                           geom.Vec
+		FOV                                                              float64
+		Height                                                           int
+		Width                                                            int
+		Samples                                                          int
+		EnvX                                                             float64
+		EnvY                                                             float64
+		EnvZ                                                             float64
+		BSDF                                                             string
+		IntIOR                                                           float64
+		FilmIOR                                                          float64
+		Abbe                                                             float64
+		Albedo                                                           float64
+		SigmaT                                                           float64
+		G                                                                float64
+		Back                                                             string
+		FocalLength, Bellows, FilmWidth, FrontTilt, FrontSwing, Aperture float64
 	}
 	sensorTemplate, _ := template.New("some template").Parse(`
 <scene version="2.0.0">
-    <sensor type="thinlens" id="Camera-camera">
-        <string name="fov_axis" value="larger"/>
-        <float name="focus_distance" value=".25"/>
-        <float name="aperture_radius" value=".00000000001"/>
-        <float name="fov" value="{{ .FOV }}"/>
+    <sensor type="viewcamera" id="Camera-camera">
+        <float name="focal_length" value="{{ .FocalLength }}"/>
+        <float name="bellows_extension" value="{{ .Bellows }}"/>
+        <float name="film_width" value="{{ .FilmWidth }}"/>
+        <float name="front_tilt" value="{{ .FrontTilt }}"/>
+        <float name="front_swing" value="{{ .FrontSwing }}"/>
+        <float name="aperture_radius" value="{{ .Aperture }}"/>
+        <boolean name="falloff" value="false"/>
         <transform name="to_world">
             <lookat origin="{{ .Camera.X }}, {{ .Camera.Y }}, {{ .Camera.Z }}" target="{{ .LookAt.X }}, {{ .LookAt.Y }}, {{ .LookAt.Z }}" up="1, 1, 0"/>
         </transform>
@@ -1033,23 +1179,25 @@ end_header
 `)
 
 	sensorTemplate.Execute(sensorFile, sensor{
-		Camera:  cameraLoc,
-		LookAt:  focusPoint,
-		FOV:     c.FOV,
-		Height:  height,
-		Width:   width,
-		Samples: samples,
-		EnvX:    0,
-		EnvY:    sin(23*t+.7) * 120,
-		EnvZ:    sin(31*t+2.9) * 179,
-		BSDF:    bsdfType,
-		IntIOR:  intIor,
-		FilmIOR: filmIor,
-		Abbe:    abbe,
-		Albedo:  albedo,
-		SigmaT:  sigmaT,
-		G:       g,
-		Back:    back.matrix(),
+		Camera:      cameraLoc,
+		LookAt:      focusPoint,
+		FOV:         c.FOV,
+		Height:      height,
+		Width:       width,
+		Samples:     samples,
+		EnvX:        0,
+		EnvY:        sin(23*t+.7) * 120,
+		EnvZ:        sin(31*t+2.9) * 179,
+		BSDF:        bsdfType,
+		IntIOR:      intIor,
+		FilmIOR:     filmIor,
+		Abbe:        abbe,
+		Albedo:      albedo,
+		SigmaT:      sigmaT,
+		G:           g,
+		Back:        back.matrix(),
+		FocalLength: focalLength, Bellows: bellows, FilmWidth: filmWidth,
+		FrontTilt: frontTilt, FrontSwing: frontSwing, Aperture: apertureRadius,
 	})
 }
 
@@ -1060,8 +1208,8 @@ func main() {
 	maxFrames := flag.Int("maxframes", 256, "Max frames")
 	desiredTriangles := flag.Int("desiredtriangles", 0, "The desired number of triangles to render")
 	aspectRatio := flag.Float64("aspectratio", 13.0/19.0, "Aspect ratio")
-	height := flag.Int("height", 2432, "Height")
-	samples := flag.Int("samples", 25, "Samples")
+	height := flag.Int("height", 6080, "Height")
+	samples := flag.Int("samples", 360, "Samples")
 	numRows := flag.Int("numrows", 1, "Number rows")
 	flag.Parse()
 	fmt.Printf("frame: %v, pixels: %v, maxSubdivisions: %v, maxFrames: %v\n", *frame, *pixels, *maxSubdivisions, *maxFrames)
