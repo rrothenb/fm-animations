@@ -13,8 +13,6 @@ import (
 
 	"github.com/Opioid/rgbe"
 	"github.com/hunterloftis/pbr/pkg/geom"
-	// "github.com/hunterloftis/pbr/pkg/surface"
-	// "github.com/hunterloftis/pbr/pkg/material"
 )
 
 type MeshType struct {
@@ -24,17 +22,11 @@ type MeshType struct {
 
 var sin = math.Sin
 var cos = math.Cos
-var tan = math.Tan
 var pow = math.Pow
 var sqrt = math.Sqrt
 var pi = math.Pi
 var abs = math.Abs
-var min = math.Min
 var max = math.Max
-var floor = math.Floor
-
-var globalT = 0.0
-var nV = 0
 
 func sign(x float64) float64 {
 	if x < 0 {
@@ -47,124 +39,8 @@ func spow(x, y float64) float64 {
 	return sign(x) * pow(abs(x), y)
 }
 
-func pushout(x, duty, degree float64) float64 {
-	return spow(pow(x, duty)*2-1, degree)/2 + .5
-}
-
-type SLR2 struct {
-	Width  float64
-	Height float64
-	Lens   float64
-	FStop  float64
-	Focus  float64
-	FOV    float64
-
-	trans    *geom.Mtx
-	position geom.Vec
-	target   geom.Vec
-}
-
-var zAxis = geom.Dir{0, 0, 1}
-
-// NewSLR constructs a new camera with 35mm sensor full-frame / 50mm lens defaults.
-func NewSLR2() *SLR2 {
-	s := &SLR2{
-		Width:    0.03,
-		Height:   0.02,
-		Lens:     0.050, // 50mm focal length
-		FStop:    4,
-		Focus:    1,
-		position: geom.Vec{0, 0, 0},
-		target:   geom.Vec{0, 0, -5},
-	}
-	fmt.Println("constructor")
-	s.transform()
-	return s
-}
-
-// LookAt orients a Camera to face a target.
-func (s *SLR2) LookAt(target geom.Vec) *SLR2 {
-	s.target = target
-	fmt.Println("LookAt")
-	s.transform()
-	return s
-}
-
-// MoveTo moves a Camera to a position given by x, y, and z coordinates.
-func (s *SLR2) MoveTo(pos geom.Vec) *SLR2 {
-	s.position = pos
-	fmt.Println("MoveTo")
-	s.transform()
-	return s
-}
-
-func LookMatrix(o geom.Vec, to geom.Vec) *geom.Mtx {
-	f, _ := o.Minus(to).Unit() // forward
-	r, _ := zAxis.Cross(f)     // right
-	u, _ := f.Cross(r)         // up
-	orient := geom.NewMat(
-		r.X, u.X, f.X, 0,
-		r.Y, u.Y, f.Y, 0,
-		r.Z, u.Z, f.Z, 0,
-		0, 0, 0, 1,
-	)
-	fmt.Printf("\nf: %#v\nr: %#v\nu: %#v\norient: %#v\n", f, r, u, orient)
-	return geom.Shift(o).Mult(orient)
-}
-
-func (s *SLR2) transform() {
-	s.trans = LookMatrix(s.position, s.target)
-}
-
-func (s *SLR2) invisible(point geom.Vec) bool {
-	cameraSpaceTransform := s.trans.Inverse()
-	projectedPoint := cameraSpaceTransform.MultPoint(point)
-	//fmt.Printf("\npoint: %#v\nprojectedPoint: %#v\ncameraSpaceTransform: %#v\n", point, projectedPoint, cameraSpaceTransform)
-	factor := tan(s.FOV * 1.5 / 360 * pi)
-	aspectRatio := s.Width / s.Height
-	if projectedPoint.X < projectedPoint.Z*factor*aspectRatio || projectedPoint.X > -projectedPoint.Z*factor*aspectRatio {
-		return true
-	}
-	if projectedPoint.Y < projectedPoint.Z*factor || projectedPoint.Y > -projectedPoint.Z*factor {
-		return true
-	}
-	if projectedPoint.Z > 0.0 {
-		return true
-	}
-	return false
-	if projectedPoint.Z < -s.position.Len() {
-		return true
-	}
-	return false
-}
-
 func circle(x float64) geom.Vec {
 	return geom.Vec{sin(x), cos(x), 0}
-}
-
-// maybe torusKnot should have a path input and for a regular torus knot it's a circle but for a cable know it's a torusKnot
-func torusKnot(t, R, r float64, pInt, qInt int, path func(x float64) geom.Vec) geom.Vec {
-	p := float64(pInt)
-	q := float64(qInt)
-	pathPoint := path(q * t)
-	return geom.Vec{(R + r*cos(p*t)) * pathPoint.X, (R + r*cos(p*t)) * pathPoint.Y, r*sin(p*t) + pathPoint.Z}
-}
-
-func lissajousKnot(t float64, xN, yN, zN int) geom.Vec {
-	return geom.Vec{sin(float64(xN) * t), sin(float64(yN) * t), cos(float64(zN) * t)}
-}
-
-func unitLissajousKnot(t float64, xN, yN, zN int) geom.Vec {
-	point, _ := lissajousKnot(t, xN, yN, zN).Unit()
-	return geom.Vec(point)
-}
-
-func outerKnot(t float64) geom.Vec {
-	return torusKnot(t, 1, .45+sin(19*globalT)*.25, 2, 3, circle)
-}
-
-func innerKnot(t float64) geom.Vec {
-	return torusKnot(t, 1, .35+sin(17*globalT)*.25, 3, 2, outerKnot)
 }
 
 func pathWrapper(u, v, r float64, path func(x float64) geom.Vec) geom.Vec {
@@ -176,292 +52,178 @@ func pathWrapper(u, v, r float64, path func(x float64) geom.Vec) geom.Vec {
 	return cosVec.Scaled(r * cos(u)).Plus(sinVec.Scaled(r * sin(u))).Plus(center)
 }
 
-func knot(t float64) geom.Vec {
-	return unitLissajousKnot(t, 19, 20, 21)
-}
-
-func cube(u, v, t float64) geom.Vec {
-	return geom.Vec{
-		sin(v/2.0+.6*sin(v)) * cos(u-.6*sin(2*u)),
-		sin(v/2.0+.6*sin(v)) * sin(u+.6*sin(2*u)),
-		cos(v/2.0 - .6*sin(v)),
-	}
-}
-
-func halfSphere(u, v float64) geom.Vec {
-	return geom.Vec{
-		sin(v/4.0) * cos(u),
-		sin(v/4.0) * sin(u),
-		-cos(v / 4.0),
-	}
-}
-
 func cameraPath(t float64) geom.Vec {
 	return circle(t).Scaled(2).Plus(geom.Vec{0, 0, 2})
-}
-
-func focusPath(t float64) geom.Vec {
-	return circle(t + pi).Scaled(.25)
 }
 
 func strength(x float64) float64 {
 	return pow(4, sin(x)) //sin(x)*1.25 + 1.25
 }
 
-func textureOriginal(u, v, t float64) float64 {
-	v = v * 5
+func texture(f, a, u, v, t float64) float64 {
 	return sin(
-		3*u + 5*v +
-			strength(.1+2*t)*sin(2*u+strength(.2+3*t)*sin(3*u)) +
-			strength(.3+5*t)*sin(7*v+strength(.4+7*t)*sin(5*v)) +
-			strength(.7+11*t)*sin(5*u+7*v) +
-			strength(.5+13*t)*sin(17*u)*sin(19*v))
-}
-
-func subtexture3(u, v, t float64) float64 {
-	return sin(2*u + 3*v)
-}
-
-func subtexture2(u, v, t float64) float64 {
-	return sin(7*u+strength(17*t)*subtexture3(u, v, t)) + sin(5*v+strength(19*t)*subtexture3(u, v, t))
-}
-
-func texture(a, u, v, t float64) float64 {
-	return sin(
-		u + v + a*strength(.1+2*t)*sin(
-			u+a*strength(.2+3*t)*sin(u)) + a*strength(.3+5*t)*sin(
-			2*v+a*strength(.4+7*t)*sin(v)) + a*strength(.5+11*t)*sin(
-			u+2*v) + a*strength(.6+13*t)*sin(3*u-v) + a*strength(.7+17*t)*sin(5*v-3*u))
-}
-
-func yzTexture(a, y, z, t float64) float64 {
-	y = y * pi
-	z = z * pi
-	return sin(
-		pow(texture(a, y, z, t), 2) +
-			pow(texture(a, -y, z, t), 2) +
-			pow(texture(a, y, -z, t), 2) +
-			pow(texture(a, -y, -z, t), 2) +
-			pow(texture(a, z, y, t), 2) +
-			pow(texture(a, -z, y, t), 2) +
-			pow(texture(a, z, -y, t), 2) +
-			pow(texture(a, -z, -y, t), 2))
+		f*u + f*v + a*strength(.1+2*t)*sin(
+			f*u+a*strength(.2+3*t)*sin(f*u)) + a*strength(.3+5*t)*sin(
+			2*f*v+a*strength(.4+7*t)*sin(f*v)) + a*strength(.5+11*t)*sin(
+			f*u+2*f*v) + a*strength(.6+13*t)*sin(3*f*u-f*v) + a*strength(.7+17*t)*sin(5*f*v-3*f*u))
 }
 
 func shape(x, a, b float64) float64 {
 	return pow(spow(x, pow(2, a))/2+.5, pow(2, b))
 }
 
-func displacement(loc geom.Vec, t float64) geom.Vec {
-	a := 1.25 + sin(7*t)*.25
-	xTexture := shape(yzTexture(a, loc.Y, loc.Z, t), sin(7*t), sin(11*t)) * spow(loc.X, 4)
-	yTexture := shape(yzTexture(a, loc.X, loc.Z, t), sin(7*t), sin(11*t)) * spow(loc.Y, 4)
-	zTexture := shape(yzTexture(a, loc.Y, loc.X, t), sin(7*t), sin(11*t)) * spow(loc.Z, 4)
-	return geom.Vec{xTexture, yTexture, zTexture}
-}
-
-func sphereish(u, v, a, b, c float64) geom.Vec {
-	return geom.Vec{
-		sin(v/2.0+a*sin(v)) * cos(u-b*sin(2*u)),
-		sin(v/2.0+a*sin(v)) * sin(u+b*sin(2*u)),
-		cos(v/2.0 - c*sin(v)),
-	}
-}
-
-func thingy(a, u, v, t float64) float64 {
-	return sin(pow(texture(a, u, v, t), 2) + pow(texture(a, v, u, t), 2))
-}
-
-func fm(a, t float64, loc geom.Vec) float64 {
-	loc = loc.Scaled(pi)
-	return sin(
-		a*strength(.0+19*t)*10*loc.Z +
-			a*strength(.1+2*t)*sin(
-				a*strength(.2+3*t)*sin(10*loc.Z)) + a*strength(.3+5*t)*sin(
-			a*strength(.4+7*t)*sin(10*loc.X)) + a*strength(.5+11*t)*sin(
-			7*loc.X+3*loc.Y) + a*strength(.6+13*t)*sin(4*loc.Y-6*loc.Z) + a*strength(.7+17*t)*sin(2*loc.Z-8*loc.X))
-
-}
-
 func uv2xyz(u, v, t float64) geom.Vec {
-	r := .75 + .1*texture(1, u, v, t)
-	return pathWrapper(u, v+.1*texture(1, u, v, t), r, circle)
+	r := .75 + .1*texture(1, 1, u, v, t) + .0025*blendTexture(u, v, t)
+	return pathWrapper(u, v+.1*texture(1, 1, u, v, t), r, circle)
 }
 
 func blendTexture(u, v, t float64) float64 {
-	loc := halfSphere(u, v)
-	return shape(fm(pow(4, sin(19*t)), t, loc), pow(6, sin(7*t)), pow(6, sin(11*t)))
+	f := math.Round(15 + 10*cos(79*t)) // integer, so texture wraps at the u/v seams (relief would crack them)
+	a := 5 + 3*cos(83*t)
+	return shape(texture(f, a, u, v, t), 2.5*sin(19*t), 2.5*sin(23*t)) // shape applies pow(2, ·) itself: exponents 2^±2.5
 }
-
-/*
-func uv2xyz(u, v, t float64) geom.Vec {
-	minV := sin(2*t)*pi/2+pi/2
-	maxV := minV + sin(3*t)*pi/4+pi/2
-	limitedV := minV + v/2/pi*(maxV-minV)
-	a := 1-spow(cos(25*v), .5)*.5
-	return pathWrapper(u, limitedV+pow(a-.5, 2)/15, .25*pow(sin(v/2+.7*sin(v)), .5)*a, outerKnot)
-}
-*/
 
 func index2radians(index float64, n int) float64 {
 	return index / float64(n) * pi * 2
 }
 
 func uvIndexToNormal(uIndex, vIndex, nU int, nV int, t float64) *geom.Dir {
-	left := uv2xyz(index2radians(float64(uIndex)-.1, nU), index2radians(float64(vIndex), nV), t)
-	right := uv2xyz(index2radians(float64(uIndex)+.1, nU), index2radians(float64(vIndex), nV), t)
-	up := uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex)+.1, nV), t)
-	down := uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex)-.1, nV), t)
+	left := uv2xyz(index2radians(float64(uIndex)-.001, nU), index2radians(float64(vIndex), nV), t)
+	right := uv2xyz(index2radians(float64(uIndex)+.001, nU), index2radians(float64(vIndex), nV), t)
+	up := uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex)+.001, nV), t)
+	down := uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex)-.001, nV), t)
 	normal, _ := left.Minus(right).Cross(up.Minus(down)).Unit()
 	return &normal
 }
 
-func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64, desiredTriangles int) {
+func renderSurfaces(frameNumber int, dt float64, desiredTriangles int) {
 	t := float64(frameNumber) * dt
-	globalT = t
-	envSize := int(pow(float64(desiredTriangles), .5))
+	envSize := 2048 // smooth lobe; power of 2 also avoids magick's fake black band
 	cameraLoc := cameraPath(t)
-	focusPoint := focusPath(t)
-	c := NewSLR2().MoveTo(cameraLoc).LookAt(focusPoint)
-	distance := cameraLoc.Minus(focusPoint).Len()
-	fov := 30 + sin(29*t)*10
-	c.FOV = fov
-	fmt.Printf("\ncameraLoc: %v\nfocusPoint: %v\ndistance: %v\nt: %#v\n", cameraLoc, focusPoint, distance, t, c)
-	nU := int(float64(pixels) / distance * 3)
-	if nU > maxSubdivisions {
-		nU = maxSubdivisions
-	}
-	nV = nU
-	numTriangles := 0
+	// horizontal (the film's larger axis), 20-32: with the hole a third up the
+	// frame, the top corners leave the torus above ~33.75 (thinnest tube, r=.65)
+	fov := 26 + sin(29*t)*6
+	fmt.Printf("\ncameraLoc: %v\nt: %#v\n", cameraLoc, t)
+
+	// coarse 500x500 pass over the whole surface: the u/v aspect of the
+	// cells (so the final grid's quads come out square) and the bounding box
+	const coarse = 500
+	numSamples := 0
 	totalWidth := 0.0
 	totalHeight := 0.0
-	minDistance := 100.0
-	maxDistance := 0.0
 	maxX := -100.0
 	maxY := -100.0
 	maxZ := -100.0
 	minX := 100.0
 	minY := 100.0
 	minZ := 100.0
-	minU := 500
-	minV := 500
-	maxU := 0
-	maxV := 0
-	closestPoint := geom.Vec{0, 0, 0}
-	for uIndex := 0; uIndex <= 500; uIndex++ {
-		for vIndex := 0; vIndex <= 500; vIndex++ {
-			vertex := uv2xyz(index2radians(float64(uIndex), 500), index2radians(float64(vIndex), 500), t)
-			if !c.invisible(vertex) {
-				//fmt.Println(vertex)
-				numTriangles++
-				vertexLeft := uv2xyz(index2radians(float64(uIndex-1), 500), index2radians(float64(vIndex), 500), t)
-				vertexBelow := uv2xyz(index2radians(float64(uIndex), 500), index2radians(float64(vIndex-1), 500), t)
-				totalWidth += vertex.Minus(vertexLeft).Len()
-				totalHeight += vertex.Minus(vertexBelow).Len()
-				minDistance = math.Min(minDistance, vertex.Len())
-				maxDistance = math.Max(maxDistance, vertex.Len())
-				maxX = math.Max(maxX, vertex.X)
-				maxY = math.Max(maxY, vertex.Y)
-				maxZ = math.Max(maxZ, vertex.Z)
-				minX = math.Min(minX, vertex.X)
-				minY = math.Min(minY, vertex.Y)
-				minZ = math.Min(minZ, vertex.Z)
-				if minU > uIndex {
-					minU = uIndex
-				}
-				if minV > vIndex {
-					minV = vIndex
-				}
-				if maxU < uIndex {
-					maxU = uIndex
-				}
-				if maxV < vIndex {
-					maxV = vIndex
-				}
-				if cameraLoc.Minus(closestPoint).Len() > cameraLoc.Minus(vertex).Len() {
-					closestPoint = vertex
-				}
-			}
+	for uIndex := 0; uIndex <= coarse; uIndex++ {
+		for vIndex := 0; vIndex <= coarse; vIndex++ {
+			vertex := uv2xyz(index2radians(float64(uIndex), coarse), index2radians(float64(vIndex), coarse), t)
+			numSamples++
+			vertexLeft := uv2xyz(index2radians(float64(uIndex-1), coarse), index2radians(float64(vIndex), coarse), t)
+			vertexBelow := uv2xyz(index2radians(float64(uIndex), coarse), index2radians(float64(vIndex-1), coarse), t)
+			totalWidth += vertex.Minus(vertexLeft).Len()
+			totalHeight += vertex.Minus(vertexBelow).Len()
+			maxX = math.Max(maxX, vertex.X)
+			maxY = math.Max(maxY, vertex.Y)
+			maxZ = math.Max(maxZ, vertex.Z)
+			minX = math.Min(minX, vertex.X)
+			minY = math.Min(minY, vertex.Y)
+			minZ = math.Min(minZ, vertex.Z)
 		}
 	}
-	midX := (minX + maxX) / 2
-	midY := (minY + maxY) / 2
-	midZ := (minZ + maxZ) / 2
-	center := geom.Vec{midX, midY, midZ}
-	focusPoint = focusPath(t)
-	//focusPoint = geom.Vec{(minX+maxX)/2, (minY+maxY)/2, (minZ+maxZ)/2}
-	//cameraLoc = cameraLoc.Scaled(math.Max(maxX, math.Max(maxY, maxZ))*8)
-	//boundingSpheroid := surface.UnitSphere(material.Mirror(1)).Scale(geom.Vec{maxX*.95, maxY*.95, maxZ*.95})
-	// dir, _ := focusPoint.Minus(cameraLoc).Unit()
-	// _, distance = surface.UnitSphere(material.Mirror(1)).Scale(geom.Vec{.075, .075, .075}).Intersect(geom.NewRay(cameraLoc, dir), 10.0)
-	//distance = cameraLoc.Minus(closestPoint).Len()
-	//distance = cameraLoc.Len()
-	if (frameNumber/4)%2 == 1 {
-		distance = 2.0
-	}
-	fmt.Printf("minDistance: %v, maxDistance: %v, distance: %v, len: %v, maxX: %v, maxY: %v, maxZ: %v, minZ: %v\n", minDistance, maxDistance, distance, cameraLoc.Len(), maxX, maxY, maxZ, minZ)
+	center := geom.Vec{(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2}
+	fmt.Printf("len: %v, maxX: %v, maxY: %v, maxZ: %v, minZ: %v\n", cameraLoc.Len(), maxX, maxY, maxZ, minZ)
+
+	// ---- view camera ----
+	// Aim at the middle of the hole, a third of the way from the midplane up
+	// to the top of the torus, and front-tilt the lens (Scheimpflug) so the
+	// plane of sharp focus is the horizontal plane through that point, which
+	// holds the hole's whole circumference at that height. Film stays square
+	// to the lens axis, so front tilt changes focus only, not the framing.
+	focusHeight := maxZ / 3
+	focusPoint := geom.Vec{0, 0, focusHeight}
+	distance := cameraLoc.Minus(focusPoint).Len()
+	// lens axis dips below horizontal by alpha; the plane through the lens
+	// parallel to the film meets z = focusHeight at distance J below the lens
+	cosAlpha := sqrt(cameraLoc.X*cameraLoc.X+cameraLoc.Y*cameraLoc.Y) / distance
+	hingeJ := (cameraLoc.Z - focusHeight) / cosAlpha
+	focalLength := distance / 4
+	// hinge rule: sin(tilt) = f/J. Scheimpflug (film, lens and focus planes
+	// share a line) with the focus plane through the on-axis focus point then
+	// fixes the draw: v = f/(cos(tilt) - f/d); reduces to fd/(d-f) at tilt 0
+	tilt := math.Asin(focalLength / hingeJ)
+	bellows := focalLength / (cos(tilt) - focalLength/distance)
+	filmWidth := 2 * bellows * math.Tan(fov/2*pi/180)
+	// back rise reframes without touching perspective or the focus plane. The
+	// film inverts, so a negative rise moves the hole down: -H/6 puts it a
+	// third of the way up the frame (checked with a marker render: 0.337)
+	filmHeight := filmWidth * 1664 / 2432 // film resolution in the template below
+	backRise := -filmHeight / 6
+	// aperture radius, log-swept .001 to .06. Estimated blur on the tube top
+	// (~.5 above the focus plane, ~2 from the lens, fov 30) is ~1300 px per
+	// unit of aperture: ~1 px (barely there) up to ~80 px (very obvious)
+	aperture := .001 * pow(60, cos(73*t)/2+.5)
+	fmt.Printf("focus point: %v, distance: %v, focal length: %v, bellows: %v, front tilt: %v deg, film width: %v, back rise: %v, aperture: %v\n",
+		focusPoint, distance, focalLength, bellows, tilt*180/pi, filmWidth, backRise, aperture)
 	ratio := totalWidth / totalHeight
 	fmt.Println(totalWidth, totalHeight, ratio)
-	fmt.Println(numTriangles)
-	nU = int(sqrt(float64(desiredTriangles)/float64(numTriangles*2)*ratio) * 500)
-	nV = int(sqrt(float64(desiredTriangles)/float64(numTriangles*2)/ratio) * 500)
-	startUIndex := int(sqrt(float64(desiredTriangles)/float64(numTriangles*2)*ratio) * float64(minU))
-	endUIndex := int(sqrt(float64(desiredTriangles)/float64(numTriangles*2)*ratio) * float64(maxU))
-	startVIndex := int(sqrt(float64(desiredTriangles)/float64(numTriangles*2)/ratio) * float64(minV))
-	endVIndex := int(sqrt(float64(desiredTriangles)/float64(numTriangles*2)/ratio) * float64(maxV))
+	fmt.Println(numSamples)
+	nU := int(sqrt(float64(desiredTriangles)/float64(numSamples*2)*ratio) * coarse)
+	nV := int(sqrt(float64(desiredTriangles)/float64(numSamples*2)/ratio) * coarse)
 	fmt.Printf("distance from center: %v, distance from focal point: %v, nU: %v, nV: %v\n", cameraLoc.Len(), distance, nU, nV)
-	vertexIndicies := make([][]int32, nU+1)
-	numVerticies := 0
+
+	// vertices, u-major: vertex (u, v) has index u*(nV+1)+v. The u = nU and
+	// v = nV rows duplicate u = 0 / v = 0 (unwelded seam).
+	vertexIndex := func(uIndex, vIndex int) int32 { return int32(uIndex*(nV+1) + vIndex) }
+	numVerticies := (nU + 1) * (nV + 1)
 	plyDataPath := fmt.Sprintf("data/%v.data.ply", frameNumber)
 	plyData, _ := os.Create(plyDataPath)
-	PlyDataBuffered := bufio.NewWriter(plyData)
-	for uIndex := startUIndex; uIndex <= endUIndex; uIndex++ {
-		vertexIndicies[uIndex] = make([]int32, nV+1)
-		for vIndex := startVIndex; vIndex <= endVIndex; vIndex++ {
+	PlyDataBuffered := bufio.NewWriterSize(plyData, 1<<20)
+	le := binary.LittleEndian
+	var vbuf [32]byte
+	for uIndex := 0; uIndex <= nU; uIndex++ {
+		for vIndex := 0; vIndex <= nV; vIndex++ {
 			vertex := uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex), nV), t)
-			if c.invisible(vertex) {
-				vertexIndicies[uIndex][vIndex] = -1
-				continue
-			}
 			normal := uvIndexToNormal(uIndex, vIndex, nU, nV, t)
-			vertexIndicies[uIndex][vIndex] = int32(numVerticies)
-			numVerticies++
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(vertex.X))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(vertex.Y))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(vertex.Z))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(normal.X))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(normal.Y))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(normal.Z))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(index2radians(float64(uIndex-startUIndex), endUIndex-startUIndex)/pi/2))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(index2radians(float64(vIndex-startVIndex), endVIndex-startVIndex)/pi/2))
+			le.PutUint32(vbuf[0:], math.Float32bits(float32(vertex.X)))
+			le.PutUint32(vbuf[4:], math.Float32bits(float32(vertex.Y)))
+			le.PutUint32(vbuf[8:], math.Float32bits(float32(vertex.Z)))
+			le.PutUint32(vbuf[12:], math.Float32bits(float32(normal.X)))
+			le.PutUint32(vbuf[16:], math.Float32bits(float32(normal.Y)))
+			le.PutUint32(vbuf[20:], math.Float32bits(float32(normal.Z)))
+			le.PutUint32(vbuf[24:], math.Float32bits(float32(index2radians(float64(uIndex), nU)/pi/2)))
+			le.PutUint32(vbuf[28:], math.Float32bits(float32(index2radians(float64(vIndex), nV)/pi/2)))
+			PlyDataBuffered.Write(vbuf[:])
 		}
 	}
-	envmapArray := []float32{}
-	blendArray := []float32{}
+
+	// faces, plus one blend texel per quad (v rows, u columns)
+	blendArray := make([]float32, 0, 3*nU*nV)
 	numFaces := 0
-	for vIndex := startVIndex; vIndex < endVIndex; vIndex++ {
-		for uIndex := startUIndex; uIndex < endUIndex; uIndex++ {
+	var fbuf [13]byte
+	fbuf[0] = 3
+	writeFace := func(a, b, c int32) {
+		le.PutUint32(fbuf[1:], uint32(a))
+		le.PutUint32(fbuf[5:], uint32(b))
+		le.PutUint32(fbuf[9:], uint32(c))
+		PlyDataBuffered.Write(fbuf[:])
+		numFaces++
+	}
+	for vIndex := 0; vIndex < nV; vIndex++ {
+		for uIndex := 0; uIndex < nU; uIndex++ {
 			blendValue := float32(blendTexture(index2radians(float64(uIndex), nU), index2radians(float64(vIndex), nV), t))
 			blendArray = append(blendArray, blendValue, blendValue, blendValue)
-			topRight := vertexIndicies[uIndex][vIndex]
-			topLeft := vertexIndicies[uIndex+1][vIndex]
-			botRight := vertexIndicies[uIndex][vIndex+1]
-			botLeft := vertexIndicies[uIndex+1][vIndex+1]
-			if topRight == -1 || topLeft == -1 || botRight == -1 || botLeft == -1 {
-				continue
-			}
-			binary.Write(PlyDataBuffered, binary.LittleEndian, byte(3))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, topRight)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, botLeft)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, topLeft)
-			numFaces++
-			binary.Write(PlyDataBuffered, binary.LittleEndian, byte(3))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, topRight)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, botRight)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, botLeft)
-			numFaces++
+			topRight := vertexIndex(uIndex, vIndex)
+			topLeft := vertexIndex(uIndex+1, vIndex)
+			botRight := vertexIndex(uIndex, vIndex+1)
+			botLeft := vertexIndex(uIndex+1, vIndex+1)
+			writeFace(topRight, botLeft, topLeft)
+			writeFace(topRight, botRight, botLeft)
 		}
 	}
+	envmapArray := make([]float32, 0, 3*envSize*envSize)
 	for vIndex := 0; vIndex < envSize; vIndex++ {
 		for uIndex := 0; uIndex < envSize; uIndex++ {
 			u := float64(uIndex) / float64(envSize) * 2 * pi
@@ -473,6 +235,7 @@ func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64
 
 	fmt.Println("Mitsuba!")
 	PlyDataBuffered.Flush()
+	plyData.Close()
 	tmpl, _ := template.New("some template").Parse(`
 ply
 format binary_little_endian 1.0
@@ -500,57 +263,45 @@ end_header
 	envmap, _ := os.Create(envPath)
 	rgbe.Encode(envmap, envSize, envSize, envmapArray)
 	blend, _ := os.Create(blendPath)
-	rgbe.Encode(blend, endUIndex-startUIndex, endVIndex-startVIndex, blendArray)
+	rgbe.Encode(blend, nU, nV, blendArray)
 	sensorFile, _ := os.Create("sensor.xml")
 
 	type sensor struct {
-		Camera               geom.Vec
-		LookAt               geom.Vec
-		Distance             float64
-		FogRadius            float64
-		Angle                float64
-		Weight1              int
-		Weight2              int
-		EnvX                 float64
-		EnvY                 float64
-		EnvZ                 float64
-		FOV                  float64
-		Rough1               float64
-		Rough2               float64
-		MinX                 float64
-		MaxX                 float64
-		MinY                 float64
-		MaxY                 float64
-		MinZ                 float64
-		MaxZ                 float64
-		MidX                 float64
-		MidY                 float64
-		MidZ                 float64
-		BoundingSphereRadius float64
-		Red                  float64
-		Green                float64
-		Blue                 float64
-		Red2                 float64
-		Green2               float64
-		Blue2                float64
-		IntIOR               float64
-		Scale                float64
-		G                    float64
-		Aperture             float64
+		Camera        geom.Vec
+		LookAt        geom.Vec
+		FocalLength   float64
+		Bellows       float64
+		FilmWidth     float64
+		FrontTilt     float64
+		BackRise      float64
+		EnvX          float64
+		EnvY          float64
+		EnvZ          float64
+		Aperture      float64
+		IntIOR        float64
+		Abbe          float64
+		FilmIOR       float64
+		FilmThickness float64
+		Albedo        float64
+		SigmaT        float64
+		G             float64
 	}
 	sensorTemplate, _ := template.New("some template").Parse(`
 <scene version="2.0.0">
-    <sensor type="thinlens" id="Camera-camera">
-        <string name="fov_axis" value="larger"/>
-        <float name="focus_distance" value="{{ .Distance }}"/>
+    <sensor type="viewcamera" id="Camera-camera">
+        <float name="focal_length" value="{{ .FocalLength }}"/>
+        <float name="bellows_extension" value="{{ .Bellows }}"/>
+        <float name="film_width" value="{{ .FilmWidth }}"/>
+        <float name="front_tilt" value="{{ .FrontTilt }}"/>
+        <float name="back_rise" value="{{ .BackRise }}"/>
         <float name="aperture_radius" value="{{ .Aperture }}"/>
-        <float name="fov" value="{{ .FOV }}"/>
+        <boolean name="falloff" value="false"/>
         <transform name="to_world">
             <lookat origin="{{ .Camera.X }}, {{ .Camera.Y }}, {{ .Camera.Z }}" target="{{ .LookAt.X }}, {{ .LookAt.Y }}, {{ .LookAt.Z }}" up="0, 0, 1"/>
         </transform>
 
         <sampler type="multijitter">
-            <integer name="sample_count" value="20"/>
+            <integer name="sample_count" value="100"/>
         </sampler>
 
         <film type="hdrfilm" id="film">
@@ -568,48 +319,39 @@ end_header
             <rotate value="0, 0, 1" angle="{{ .EnvZ }}"/>
         </transform>
     </emitter>
-        <integrator type="path">
+    <integrator type="nanscrub">
+        <integrator type="volpathmis">
+            <integer name="max_depth" value="256"/> <!-- 32 lost ~28% of a white opaque medium -->
         </integrator>
-   <shape type="ply">
+    </integrator>
+    <medium id="medium1" type="homogeneous">
+        <float name="albedo" value="{{ .Albedo }}"/>
+        <float name="sigma_t" value="{{ .SigmaT }}"/>
+        <phase type="hg">
+            <float name="g" value="{{ .G }}"/>
+        </phase>
+    </medium>
+    <shape type="ply">
         <string name="filename" value="mitsuba.ply"/>
-    	<bsdf type="blendbsdf">
-			<texture type="bitmap" name="weight">
-				<string name="filename" value="mitsuba.blend.rgbe"/>
-				<boolean name="raw" value="true"/>
-			</texture>
-			<bsdf type="blendbsdf">
-				<float name="weight" value="{{ .Weight1 }}"/>
-				      <bsdf type="twosided">
-						<bsdf type="roughconductor">
-                			<float name="alpha" value="{{ .Rough1 }}"/>
-							<string name="material" value="Ag"/>
-						</bsdf>
-				     </bsdf>
-				   <bsdf type="twosided">
-						<bsdf type="roughconductor">
-						<float name="alpha" value="{{ .Rough1 }}"/>
-						<rgb name="eta" value="{{ .Red }}, {{ .Green }}, {{ .Blue }}"/>
-						<rgb name="k" value="{{ .Red2 }}, {{ .Green2 }}, {{ .Blue2 }}"/>
-						</bsdf>
-					</bsdf>
-			</bsdf>
-			<bsdf type="blendbsdf">
-				<float name="weight" value="{{ .Weight2 }}"/>
-				      <bsdf type="twosided">
-						<bsdf type="roughconductor">
-                			<float name="alpha" value="{{ .Rough1 }}"/>
-							<string name="material" value="Ag"/>
-						</bsdf>
-				     </bsdf>
-				   <bsdf type="twosided">
-						<bsdf type="roughconductor">
-						<float name="alpha" value="{{ .Rough2 }}"/>
-						<rgb name="eta" value="{{ .Red2 }}, {{ .Green2 }}, {{ .Blue2 }}"/>
-						<rgb name="k" value="{{ .Red }}, {{ .Green }}, {{ .Blue }}"/>
-						</bsdf>
-					</bsdf>
-			</bsdf>
-		</bsdf>
+        <ref id="medium1" name="interior"/>
+        <bsdf type="blendbsdf">
+            <texture type="bitmap" name="weight">
+                <string name="filename" value="mitsuba.blend.rgbe"/>
+                <boolean name="raw" value="true"/>
+            </texture>
+            <bsdf type="dielectric">
+                <float name="int_ior" value="{{ .IntIOR }}"/>
+                <float name="ext_ior" value="1.00028"/>
+                <float name="abbe" value="{{ .Abbe }}"/>
+            </bsdf>
+            <bsdf type="dielectric">
+                <float name="int_ior" value="{{ .IntIOR }}"/>
+                <float name="ext_ior" value="1.00028"/>
+                <float name="abbe" value="{{ .Abbe }}"/>
+                <float name="film_thickness" value="{{ .FilmThickness }}"/>
+                <float name="film_ior" value="{{ .FilmIOR }}"/>
+            </bsdf>
+        </bsdf>
     </shape>
 </scene>
 `)
@@ -622,57 +364,60 @@ end_header
 	r = max(r, center.Minus(geom.Vec{maxX, minY, maxZ}).Len())
 	r = max(r, center.Minus(geom.Vec{maxX, maxY, minZ}).Len())
 	r = max(r, center.Minus(geom.Vec{maxX, maxY, maxZ}).Len())
-
 	fmt.Println("bounding sphere radius", r)
-	fmt.Printf("frame: %v, weights: %v, %v, %v, %v\n", frameNumber, frameNumber%2, (frameNumber/2)%2, (frameNumber/4)%2, (frameNumber/8)%2)
 
-	sensorTemplate.Execute(
+	unit := func(x float64) float64 { return x/2 + .5 }
+	// glass: water (1.33) up to dense flint / near cubic-zirconia (2.0);
+	// Abbe over the catalogue range, 20 (heavy flint) to 90 (fluorite crown)
+	intIor := 1.33 + .67*unit(sin(31*t+.4))
+	abbe := 20 + 70*unit(sin(37*t+1.1))
+	// film index between air and the glass (like an AR coating) so the fork's
+	// film model doesn't TIR before the bare interface would; 100-750nm optical
+	filmIor := 1.00028 + (intIor-1.00028)*(.2+.6*unit(sin(53*t+2.1)))
+	filmThickness := (100 + 650*unit(sin(59*t+.7))) / filmIor
+	// medium: optical depth across the tube (diameter ~1.5) from 1e-3 (clear)
+	// to 1e3 (opaque); albedo 0 (black) to 1 (white); g over (-1, 1)
+	opticalDepth := pow(10, -3+6*unit(sin(41*t+1.7)))
+	sigmaT := opticalDepth / 1.5
+	albedo := unit(sin(43*t + .6))
+	g := .99 * sin(47*t+2.4)
+	fmt.Printf("int_ior: %v, abbe: %v, film_ior: %v, film_thickness: %v nm\n", intIor, abbe, filmIor, filmThickness)
+	fmt.Printf("optical depth: %v (sigma_t %v), albedo: %v, g: %v\n", opticalDepth, sigmaT, albedo, g)
+
+	err := sensorTemplate.Execute(
 		sensorFile,
 		sensor{
-			cameraLoc,
-			focusPoint,
-			distance,
-			focusPoint.Minus(cameraLoc).Scaled(.5).Len(),
-			0,
-			frameNumber % 2,
-			(frameNumber / 2) % 2,
-			sin(19*t) * 175,
-			sin(23*t) * 175,
-			sin(29*t) * 175,
-			fov,
-			pow(10, sin(5*t)*2-2),
-			pow(10, cos(7*t)*2-2),
-			minX,
-			maxX,
-			minY,
-			maxY,
-			minZ,
-			maxZ,
-			midX,
-			midY,
-			midZ,
-			r,
-			cos(2*t)/2 + .5,
-			cos(3*t)/2 + .5,
-			cos(5*t)/2 + .5,
-			.5 - cos(13*t)/2,
-			.5 - cos(11*t)/2,
-			.5 - cos(7*t)/2,
-			1.5 + sin(17*t)*.4,
-			pow(10, sin(19*t)+2),
-			cos(23*t) * .9,
-			pow(10, cos(t)-3),
+			Camera:        cameraLoc,
+			LookAt:        focusPoint,
+			FocalLength:   focalLength,
+			Bellows:       bellows,
+			FilmWidth:     filmWidth,
+			FrontTilt:     tilt * 180 / pi,
+			BackRise:      backRise,
+			EnvX:          sin(61*t) * 175,
+			EnvY:          sin(67*t) * 175,
+			EnvZ:          sin(71*t) * 175,
+			Aperture:      aperture,
+			IntIOR:        intIor,
+			Abbe:          abbe,
+			FilmIOR:       filmIor,
+			FilmThickness: filmThickness,
+			Albedo:        albedo,
+			SigmaT:        sigmaT,
+			G:             g,
 		})
+	if err != nil {
+		panic(err)
+	}
+	sensorFile.Close()
 }
 
 func main() {
 	frame := flag.Int("frame", 0, "Specify frame")
-	pixels := flag.Int("pixels", 256, "Specify height and width of generated image")
-	maxSubdivisions := flag.Int("maxsubdivisions", 500, "Max subdivisions")
-	maxFrames := flag.Int("maxframes", 8, "Max frames")
+	maxFrames := flag.Int("maxframes", 256, "Max frames")
 	desiredTriangles := flag.Int("desiredtriangles", 0, "The desired number of triangles to render")
 	flag.Parse()
-	fmt.Printf("frame: %v, pixels: %v, maxSubdivisions: %v, maxFrames: %v\n", *frame, *pixels, *maxSubdivisions, *maxFrames)
+	fmt.Printf("frame: %v, maxFrames: %v\n", *frame, *maxFrames)
 	dt := pi * 2 / float64(*maxFrames)
-	renderSurfaces(*frame, *pixels, *maxSubdivisions, dt, *desiredTriangles)
+	renderSurfaces(*frame, dt, *desiredTriangles)
 }
