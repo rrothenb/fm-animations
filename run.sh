@@ -28,4 +28,4 @@ PYTHONPATH=/Users/rrothenb/dev/mitsuba3/build/python python3 sanitize_exr.py tes
 magick post_tmp.exr -auto-gamma -gamma 0.97 -brightness-contrast 1x50 -modulate 100,125,100 -depth 16 post_tmp.tif
 # noise-adaptive firefly pass (9x9 catches 4x4 blocks); writes the JPEG once at q95
 ./ffpass.sh post_tmp.tif $1-$2.jpg 4 "" 9
-rm -f post_tmp.exr post_tmp.tif $1-$2.exr
+rm -f post_tmp.exr post_tmp.tif
