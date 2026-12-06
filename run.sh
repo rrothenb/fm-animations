@@ -3,12 +3,14 @@ cat data/$2.header.ply data/$2.data.ply > mitsuba.ply
 rm data/$2.data.ply
 #mv data/$2.roughness.rgbe mitsuba.roughness.rgbe
 #convert mitsuba.roughness.rgbe mitsuba.roughness.jpg
-mv data/$2.blend.rgbe mitsuba.blend.rgbe
-mv data/$2.texture.rgbe mitsuba.texture.rgbe
-convert mitsuba.blend.rgbe mitsuba.blend.jpg
-convert mitsuba.texture.rgbe mitsuba.texture.jpg
-mv data/$2.metal.blend.rgbe mitsuba.metal.blend.rgbe
-convert mitsuba.metal.blend.rgbe mitsuba.metal.blend.jpg
+# install each texture this series wrote (and its preview jpg); skip the ones it
+# didn't, so a stale copy isn't re-converted (or rendered) every frame
+for tex in blend texture land.blend metal.blend; do
+  if [ -f data/$2.$tex.rgbe ]; then
+    mv data/$2.$tex.rgbe mitsuba.$tex.rgbe
+    convert mitsuba.$tex.rgbe mitsuba.$tex.jpg
+  fi
+done
 #cp mitsuba.blend.jpg $2.blend.jpg
 mv data/$2.rgbe mitsuba.rgbe
 #convert mitsuba.rgbe -rotate 180 mitsuba.rgbe

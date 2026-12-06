@@ -3,13 +3,16 @@
 package main
 
 import (
+	"bufio"
+	"encoding/binary"
 	"flag"
 	"fmt"
 	"math"
 	"os"
+	"runtime"
+	"sync"
+	"sync/atomic"
 	"text/template"
-	"encoding/binary"
-	"bufio"
 
 	"github.com/Opioid/rgbe"
 	"github.com/hunterloftis/pbr/pkg/geom"
@@ -30,6 +33,7 @@ var pi = math.Pi
 var abs = math.Abs
 var min = math.Min
 var max = math.Max
+
 func sign(x float64) float64 {
 	if x < 0 {
 		return -1
@@ -38,21 +42,69 @@ func sign(x float64) float64 {
 	}
 }
 func spow(x, y float64) float64 {
-	return sign(x)*pow(abs(x), y)
+	return sign(x) * pow(abs(x), y)
 }
 
 func pushout(x, duty, degree float64) float64 {
-	return spow(pow(x, duty)*2-1, degree)/2+.5
+	return spow(pow(x, duty)*2-1, degree)/2 + .5
 }
 
 func strength(n int, x float64) float64 {
 	return pow(2.25, sin(float64(n)*(x+float64(n)/10)))
 }
 
+// st[n] caches strength(n, t) for the frame's t: every texture uses the same t, so
+// these ~15 pow+sin calls per texture evaluation only need doing once per frame.
+var st [12]float64
+
+func initStrengths(t float64) {
+	for _, n := range []int{2, 3, 5, 7, 11} {
+		st[n] = strength(n, t)
+	}
+}
+
 func radius(u, v, t float64) float64 {
 	a := 1 - landBlendTexture(u, v, t)
-	texture := a*.05*shapeTexture(3, 1.25, u, v, t)+(1-a)*.1*pow(shapeTexture2(3, 1.25, u, v, t)/2+.5,4)
-	return 1.0 - texture*(spow(shapeTexture(1, 1, u, v, t), .01)/2+.5)
+	texture := a*.05*shapeTexture(3, 1.25, u, v, t) + (1-a)*.1*pow(shapeTexture2(3, 1.25, u, v, t)/2+.5, 4)
+	return 1.0 - texture*blendTexture(u, v, t)
+}
+
+// blendTexture is the null-vs-surface cutout weight (also scales the relief in radius).
+func blendTexture(u, v, t float64) float64 {
+	return spow(shapeTexture(1, 1, u, v, t), .01)/2 + .5
+}
+
+func mustCreate(path string) *os.File {
+	f, err := os.Create(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	return f
+}
+
+// parallelFor runs f(0..n-1) across all cores.
+func parallelFor(n int, f func(i int)) {
+	var next int64 = -1
+	var wg sync.WaitGroup
+	for w := 0; w < runtime.NumCPU(); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(atomic.AddInt64(&next, 1))
+				if i >= n {
+					return
+				}
+				f(i)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func putF32(b []byte, x float64) []byte {
+	return binary.LittleEndian.AppendUint32(b, math.Float32bits(float32(x)))
 }
 
 type SLR2 struct {
@@ -125,7 +177,7 @@ func (s *SLR2) invisible(point geom.Vec) bool {
 	projectedPoint := cameraSpaceTransform.MultPoint(point)
 	//fmt.Printf("\npoint: %#v\nprojectedPoint: %#v\ncameraSpaceTransform: %#v\n", point, projectedPoint, cameraSpaceTransform)
 	factor := .5
-	aspectRatio := s.Width/s.Height
+	aspectRatio := s.Width / s.Height
 	if projectedPoint.X < projectedPoint.Z*factor*aspectRatio || projectedPoint.X > -projectedPoint.Z*factor*aspectRatio {
 		return true
 	}
@@ -150,7 +202,7 @@ func sphere(u, v, t float64) geom.Vec {
 	return geom.Vec{
 		sin(v/2.0) * cos(u),
 		sin(v/2.0) * sin(u),
-		cos(v/2.0),
+		cos(v / 2.0),
 	}
 }
 
@@ -166,12 +218,12 @@ func spherePart(u, v, t float64) geom.Vec {
 func torusKnot(t, R, r float64, pInt, qInt int, path func(x float64) geom.Vec) geom.Vec {
 	p := float64(pInt)
 	q := float64(qInt)
-	pathPoint := path(q*t)
-	return geom.Vec{(R+r*cos(p*t))*pathPoint.X, (R+r*cos(p*t))*pathPoint.Y, r*sin(p*t)+pathPoint.Z}
+	pathPoint := path(q * t)
+	return geom.Vec{(R + r*cos(p*t)) * pathPoint.X, (R + r*cos(p*t)) * pathPoint.Y, r*sin(p*t) + pathPoint.Z}
 }
 
 func lissajousKnot(t float64, xN, yN, zN int) geom.Vec {
-	return geom.Vec{sin(float64(xN)*t), sin(float64(yN)*t), cos(float64(zN)*t)}
+	return geom.Vec{sin(float64(xN) * t), sin(float64(yN) * t), cos(float64(zN) * t)}
 }
 
 func unitLissajousKnot(t float64, xN, yN, zN int) geom.Vec {
@@ -198,10 +250,10 @@ func focusPath(t float64) geom.Vec {
 func pathWrapper(u, v, r float64, path func(x float64) geom.Vec) geom.Vec {
 	delta := .01
 	center := path(v)
-	normal, _ := path(v+delta).Minus(path(v-delta)).Unit()
+	normal, _ := path(v + delta).Minus(path(v - delta)).Unit()
 	sinVec, _ := normal.Cross(geom.Dir{0, 0, 1})
 	cosVec, _ := normal.Cross(sinVec)
-	return cosVec.Scaled(r*cos(u)).Plus(sinVec.Scaled(r*sin(u))).Plus(center)
+	return cosVec.Scaled(r * cos(u)).Plus(sinVec.Scaled(r * sin(u))).Plus(center)
 }
 
 func knot(t float64) geom.Vec {
@@ -213,26 +265,26 @@ func shape(u, v, t float64) geom.Vec {
 }
 
 func shapeTexture(f, a, u, v, t float64) float64 {
-	loc := shape(u, v, t).Scaled(f*2*pi)
+	loc := shape(u, v, t).Scaled(f * 2 * pi)
 	return sin(
-		a*strength(2, t)*sin(a*strength(11, t)*loc.X)+
-			a*strength(3, t)*sin(a*strength(5, t)*loc.Y+a*strength(2, t)*sin(a*strength(11, t)*loc.Y))+
-			a*strength(5, t)*sin(a*strength(3, t)*loc.Z)+a*strength(3, t)*sin(a*strength(7, t)*loc.X-a*strength(7, t)*loc.Y)+
-			.1*a*strength(7, t)*sin(loc.X*loc.Y+.1*a*strength(5, t)*sin(loc.X*loc.Z+.1*a*strength(11, t)*sin(loc.Z*loc.Y))))
+		a*st[2]*sin(a*st[11]*loc.X) +
+			a*st[3]*sin(a*st[5]*loc.Y+a*st[2]*sin(a*st[11]*loc.Y)) +
+			a*st[5]*sin(a*st[3]*loc.Z) + a*st[3]*sin(a*st[7]*loc.X-a*st[7]*loc.Y) +
+			.1*a*st[7]*sin(loc.X*loc.Y+.1*a*st[5]*sin(loc.X*loc.Z+.1*a*st[11]*sin(loc.Z*loc.Y))))
 }
 
 func shapeTexture2(f, a, u, v, t float64) float64 {
-	loc := shape(u, v, t).Scaled(f*2*pi)
-	return sin(loc.Y+loc.X+
-		0.333*strength(2, t)*sin(.333*strength(3, t)*loc.X+.333*strength(2, t)*sin(.333*strength(7, t)*loc.Y))+
-		0.333*strength(3, t)*sin(.333*strength(5, t)*loc.Y+.333*strength(3, t)*sin(.333*strength(5, t)*loc.X))+
-		0.333*strength(5, t)*sin(.333*strength(7, t)*loc.X-.333*strength(5, t)*loc.Y+.333*strength(3, t)*sin(.333*strength(2, t)*loc.X)+.333*strength(3, t)*sin(.333*strength(5, t)*loc.Y)))
+	loc := shape(u, v, t).Scaled(f * 2 * pi)
+	return sin(loc.Y + loc.X +
+		0.333*st[2]*sin(.333*st[3]*loc.X+.333*st[2]*sin(.333*st[7]*loc.Y)) +
+		0.333*st[3]*sin(.333*st[5]*loc.Y+.333*st[3]*sin(.333*st[5]*loc.X)) +
+		0.333*st[5]*sin(.333*st[7]*loc.X-.333*st[5]*loc.Y+.333*st[3]*sin(.333*st[2]*loc.X)+.333*st[3]*sin(.333*st[5]*loc.Y)))
 }
 
 func landBlendTexture(u, v, t float64) float64 {
 	baseTexture := shapeTexture(1.1, 1.1, u, v, t)
-	texture := pow(baseTexture/2+.5, pow(20, spow(sin(16*t), .1)))*2-1
-	return spow(texture, pow(10, sin(5*t)-1))/2+.5
+	texture := pow(baseTexture/2+.5, pow(20, spow(sin(16*t), .1)))*2 - 1
+	return spow(texture, pow(10, sin(5*t)-1))/2 + .5
 }
 
 func uv2xyz(u, v, t float64, radius func(u, v, t float64) float64) geom.Vec {
@@ -244,23 +296,14 @@ func index2radians(index float64, n int) float64 {
 	return index / float64(n) * pi * 2
 }
 
-func uvIndexToNormal(uIndex, vIndex, nU int, nV int, t float64) *geom.Dir {
-	left := uv2xyz(index2radians(float64(uIndex)-.1, nU), index2radians(float64(vIndex), nV), t, radius)
-	right := uv2xyz(index2radians(float64(uIndex)+.1, nU), index2radians(float64(vIndex), nV), t, radius)
-	up := uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex)+.1, nV), t, radius)
-	down := uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex)-.1, nV), t, radius)
-	normal, _ := left.Minus(right).Cross(up.Minus(down)).Unit()
-	return &normal
-}
-
-func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64, desiredTriangles int) {
+func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64, desiredTriangles int, texRes int, envSize int) {
 	t := float64(frameNumber) * dt
-	envSize := int(pow(float64(desiredTriangles), .5))
+	initStrengths(t)
 	cameraLoc := cameraPath(t)
 	focusPoint := focusPath(t)
 	c := NewSLR2().MoveTo(cameraLoc).LookAt(focusPoint)
-	distance := cameraLoc.Minus(focusPoint).Len()-.4
-	fmt.Printf("\ncameraLoc: %v\nfocusPoint: %v\ndistance: %v\nt: %#v\n", cameraLoc, focusPoint, distance, t, c)
+	distance := cameraLoc.Minus(focusPoint).Len() - .4
+	fmt.Printf("\ncameraLoc: %v\nfocusPoint: %v\ndistance: %v\nt: %#v\ncamera: %#v\n", cameraLoc, focusPoint, distance, t, c)
 	nU := int(float64(pixels) / distance * 3)
 	if nU > maxSubdivisions {
 		nU = maxSubdivisions
@@ -279,36 +322,56 @@ func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64
 	maxU := 0
 	maxV := 0
 	minZ := 1.0
-	closestPoint := geom.Vec{0,0,0}
-	for uIndex := 0; uIndex <= 500; uIndex++ {
-		for vIndex := 0; vIndex <= 500; vIndex++ {
-			vertex := uv2xyz(index2radians(float64(uIndex), 500), index2radians(float64(vIndex), 500), t, radius)
-			if !c.invisible(vertex) {
-				//fmt.Println(vertex)
-				numTriangles++
+	closestPoint := geom.Vec{0, 0, 0}
+	// Probe pass on a 501x501 grid: evaluate in parallel, then reduce serially in the
+	// original order so the sums (and hence nU/nV) are bit-identical.
+	const probeN = 501
+	type probe struct {
+		vertex        geom.Vec
+		visible       bool
+		width, height float64
+	}
+	probes := make([]probe, probeN*probeN)
+	parallelFor(probeN, func(uIndex int) {
+		for vIndex := 0; vIndex < probeN; vIndex++ {
+			p := &probes[uIndex*probeN+vIndex]
+			p.vertex = uv2xyz(index2radians(float64(uIndex), 500), index2radians(float64(vIndex), 500), t, radius)
+			p.visible = !c.invisible(p.vertex)
+			if p.visible {
 				vertexLeft := uv2xyz(index2radians(float64(uIndex-1), 500), index2radians(float64(vIndex), 500), t, radius)
 				vertexBelow := uv2xyz(index2radians(float64(uIndex), 500), index2radians(float64(vIndex-1), 500), t, radius)
-				totalWidth += vertex.Minus(vertexLeft).Len()
-				totalHeight += vertex.Minus(vertexBelow).Len()
+				p.width = p.vertex.Minus(vertexLeft).Len()
+				p.height = p.vertex.Minus(vertexBelow).Len()
+			}
+		}
+	})
+	for uIndex := 0; uIndex <= 500; uIndex++ {
+		for vIndex := 0; vIndex <= 500; vIndex++ {
+			p := probes[uIndex*probeN+vIndex]
+			vertex := p.vertex
+			if p.visible {
+				numTriangles++
+				totalWidth += p.width
+				totalHeight += p.height
 				minDistance = math.Min(minDistance, vertex.Len())
 				maxDistance = math.Max(maxDistance, vertex.Len())
 				maxX = math.Max(maxX, math.Abs(vertex.X))
 				maxY = math.Max(maxY, math.Abs(vertex.Y))
 				maxZ = math.Max(maxZ, math.Abs(vertex.Z))
 				minZ = math.Min(minZ, vertex.Z)
-				if (minU > uIndex) {
+				if minU > uIndex {
 					minU = uIndex
 				}
-				if (minV > vIndex) {
+				if minV > vIndex {
 					minV = vIndex
 				}
-				if (maxU < uIndex) {
+				if maxU < uIndex {
 					maxU = uIndex
 				}
-				if (maxV < vIndex) {
+				if maxV < vIndex {
 					maxV = vIndex
 				}
-				if (cameraLoc.Minus(closestPoint).Len() > cameraLoc.Minus(vertex).Len()) {
+				if cameraLoc.Minus(closestPoint).Len() > cameraLoc.Minus(vertex).Len() {
 					closestPoint = vertex
 				}
 			}
@@ -320,13 +383,13 @@ func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64
 	// distance = cameraLoc.Minus(closestPoint).Len()
 	//distance = cameraLoc.Len()
 	fmt.Printf("minDistance: %v, maxDistance: %v, distance: %v, len: %v, maxX: %v, maxY: %v, maxZ: %v\n", minDistance, maxDistance, distance, cameraLoc.Len(), maxX, maxY, maxZ)
-	ratio := totalWidth/totalHeight
+	ratio := totalWidth / totalHeight
 	fmt.Println(totalWidth, totalHeight, ratio)
 	fmt.Println(numTriangles)
 	nU = int(sqrt(float64(desiredTriangles)/float64(numTriangles*2)*ratio) * 500)
 	nV = int(sqrt(float64(desiredTriangles)/float64(numTriangles*2)/ratio) * 500)
 	for nV > 15000 {
-		ratio = ratio*10
+		ratio = ratio * 10
 		nU = int(sqrt(float64(desiredTriangles)/float64(numTriangles*2)*ratio) * 500)
 		nV = int(sqrt(float64(desiredTriangles)/float64(numTriangles*2)/ratio) * 500)
 	}
@@ -338,40 +401,108 @@ func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64
 	vertexIndicies := make([][]int32, nU+1)
 	numVerticies := 0
 	plyDataPath := fmt.Sprintf("data/%v.data.ply", frameNumber)
-	plyData, _ := os.Create(plyDataPath)
-	PlyDataBuffered := bufio.NewWriter(plyData)
-	for uIndex := startUIndex; uIndex <= endUIndex; uIndex++ {
-		vertexIndicies[uIndex] = make([]int32, nV+1)
-		for vIndex := startVIndex; vIndex <= endVIndex; vIndex++ {
-			vertex := uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex), nV), t, radius)
-			if c.invisible(vertex) {
-				vertexIndicies[uIndex][vIndex] = -1
-				continue
+	plyData := mustCreate(plyDataPath)
+	defer plyData.Close()
+	PlyDataBuffered := bufio.NewWriterSize(plyData, 1<<22)
+	// Vertices: rows are computed in parallel a chunk at a time (bounded memory),
+	// then indexed and written serially in order. Positions are computed with a
+	// one-vertex halo so each normal is the central difference of its mesh
+	// neighbours, i.e. it matches the geometry actually rendered.
+	const chunkRows = 256
+	cols := endVIndex - startVIndex + 3 // vIndex startVIndex-1 .. endVIndex+1
+	posRows := make([][]geom.Vec, chunkRows+2)
+	rowBytes := make([][]byte, chunkRows)
+	rowVisible := make([][]bool, chunkRows)
+	for chunkStart := startUIndex; chunkStart <= endUIndex; chunkStart += chunkRows {
+		rows := endUIndex - chunkStart + 1
+		if rows > chunkRows {
+			rows = chunkRows
+		}
+		parallelFor(rows+2, func(i int) {
+			uIndex := chunkStart - 1 + i
+			if posRows[i] == nil {
+				posRows[i] = make([]geom.Vec, cols)
 			}
-			normal := uvIndexToNormal(uIndex, vIndex, nU, nV, t)
-			vertexIndicies[uIndex][vIndex] = int32(numVerticies)
-			numVerticies++
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(vertex.X))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(vertex.Y))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(vertex.Z))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(normal.X))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(normal.Y))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(normal.Z))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(index2radians(float64(uIndex-startUIndex), endUIndex-startUIndex)/pi/2))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, float32(index2radians(float64(vIndex-startVIndex), endVIndex-startVIndex)/pi/2))
+			for j := 0; j < cols; j++ {
+				vIndex := startVIndex - 1 + j
+				posRows[i][j] = uv2xyz(index2radians(float64(uIndex), nU), index2radians(float64(vIndex), nV), t, radius)
+			}
+		})
+		parallelFor(rows, func(i int) {
+			uIndex := chunkStart + i
+			left, cur, right := posRows[i], posRows[i+1], posRows[i+2]
+			buf := rowBytes[i][:0]
+			vis := rowVisible[i][:0]
+			for vIndex := startVIndex; vIndex <= endVIndex; vIndex++ {
+				j := vIndex - startVIndex + 1
+				vertex := cur[j]
+				if c.invisible(vertex) {
+					vis = append(vis, false)
+					continue
+				}
+				vis = append(vis, true)
+				normal, ok := left[j].Minus(right[j]).Cross(cur[j+1].Minus(cur[j-1])).Unit()
+				if !ok {
+					// pole: the whole u ring collapses to one point, use the next ring
+					normal, _ = left[j+1].Minus(right[j+1]).Cross(cur[j+1].Minus(cur[j])).Unit()
+				}
+				buf = putF32(buf, vertex.X)
+				buf = putF32(buf, vertex.Y)
+				buf = putF32(buf, vertex.Z)
+				buf = putF32(buf, normal.X)
+				buf = putF32(buf, normal.Y)
+				buf = putF32(buf, normal.Z)
+				buf = putF32(buf, index2radians(float64(uIndex-startUIndex), endUIndex-startUIndex)/pi/2)
+				buf = putF32(buf, index2radians(float64(vIndex-startVIndex), endVIndex-startVIndex)/pi/2)
+			}
+			rowBytes[i] = buf
+			rowVisible[i] = vis
+		})
+		for i := 0; i < rows; i++ {
+			uIndex := chunkStart + i
+			vertexIndicies[uIndex] = make([]int32, nV+1)
+			for j, visible := range rowVisible[i] {
+				vIndex := startVIndex + j
+				if visible {
+					vertexIndicies[uIndex][vIndex] = int32(numVerticies)
+					numVerticies++
+				} else {
+					vertexIndicies[uIndex][vIndex] = -1
+				}
+			}
+			PlyDataBuffered.Write(rowBytes[i])
 		}
 	}
-	envmapArray := []float32{}
-	blendArray := []float32{}
-	landBlendArray := []float32{}
+	// Blend textures at their own resolution (at least the mesh grid, at least texRes
+	// on the long side) so the near-step cutout and land edges don't stair-step in
+	// low-triangle test renders. Mesh UVs run 0..1 vertex to vertex, so texel i is
+	// sampled at its centre (i+.5)/texW of that range.
+	meshW := endUIndex - startUIndex
+	meshH := endVIndex - startVIndex
+	texScale := 1.0
+	if long := max(float64(meshW), float64(meshH)); long < float64(texRes) {
+		texScale = float64(texRes) / long
+	}
+	texW := int(math.Round(float64(meshW) * texScale))
+	texH := int(math.Round(float64(meshH) * texScale))
+	blendArray := make([]float32, texW*texH*3)
+	landBlendArray := make([]float32, texW*texH*3)
+	parallelFor(texH, func(y int) {
+		v := index2radians(float64(startVIndex)+(float64(y)+.5)/float64(texH)*float64(meshH), nV)
+		for x := 0; x < texW; x++ {
+			u := index2radians(float64(startUIndex)+(float64(x)+.5)/float64(texW)*float64(meshW), nU)
+			b32 := float32(blendTexture(u, v, t))
+			l32 := float32(landBlendTexture(u, v, t))
+			k := (y*texW + x) * 3
+			blendArray[k], blendArray[k+1], blendArray[k+2] = b32, b32, b32
+			landBlendArray[k], landBlendArray[k+1], landBlendArray[k+2] = l32, l32, l32
+		}
+	})
+	fmt.Printf("mesh grid: %vx%v, blend textures: %vx%v, envmap: %v\n", meshW, meshH, texW, texH, envSize)
 	numFaces := 0
+	face := make([]byte, 0, 26)
 	for vIndex := startVIndex; vIndex < endVIndex; vIndex++ {
 		for uIndex := startUIndex; uIndex < endUIndex; uIndex++ {
-			blendValue := float32(spow(shapeTexture(1, 1, index2radians(float64(uIndex), nU), index2radians(float64(vIndex), nV), t), .01)/2+.5)
-			blendArray = append(blendArray, blendValue, blendValue, blendValue)
-			landBlendValue := float32(landBlendTexture(index2radians(float64(uIndex), nU), index2radians(float64(vIndex), nV), t))
-			landBlendArray = append(landBlendArray, landBlendValue, landBlendValue, landBlendValue)
-
 			topRight := vertexIndicies[uIndex][vIndex]
 			topLeft := vertexIndicies[uIndex+1][vIndex]
 			botRight := vertexIndicies[uIndex][vIndex+1]
@@ -379,26 +510,29 @@ func renderSurfaces(frameNumber int, pixels int, maxSubdivisions int, dt float64
 			if topRight == -1 || topLeft == -1 || botRight == -1 || botLeft == -1 {
 				continue
 			}
-			binary.Write(PlyDataBuffered, binary.LittleEndian, byte(3))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, topRight)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, botLeft)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, topLeft)
-			numFaces++
-			binary.Write(PlyDataBuffered, binary.LittleEndian, byte(3))
-			binary.Write(PlyDataBuffered, binary.LittleEndian, topRight)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, botRight)
-			binary.Write(PlyDataBuffered, binary.LittleEndian, botLeft)
-			numFaces++
+			face = face[:0]
+			face = append(face, 3)
+			face = binary.LittleEndian.AppendUint32(face, uint32(topRight))
+			face = binary.LittleEndian.AppendUint32(face, uint32(botLeft))
+			face = binary.LittleEndian.AppendUint32(face, uint32(topLeft))
+			face = append(face, 3)
+			face = binary.LittleEndian.AppendUint32(face, uint32(topRight))
+			face = binary.LittleEndian.AppendUint32(face, uint32(botRight))
+			face = binary.LittleEndian.AppendUint32(face, uint32(botLeft))
+			PlyDataBuffered.Write(face)
+			numFaces += 2
 		}
 	}
-	for vIndex := 0; vIndex < envSize; vIndex++ {
+	envmapArray := make([]float32, envSize*envSize*3)
+	parallelFor(envSize, func(vIndex int) {
 		for uIndex := 0; uIndex < envSize; uIndex++ {
 			u := float64(uIndex) / float64(envSize) * 2 * pi
 			v := float64(vIndex) / float64(envSize) * pi
-			envmapValue := float32(pow(sin(u/2), 60)*pow(sin(v), 60)*(shapeTexture(3, 2, u, v, t)/2+.5))
-			envmapArray = append(envmapArray, envmapValue, envmapValue, envmapValue)
+			envmapValue := float32(pow(sin(u/2), 60) * pow(sin(v), 60) * (shapeTexture(3, 2, u, v, t)/2 + .5))
+			k := (vIndex*envSize + uIndex) * 3
+			envmapArray[k], envmapArray[k+1], envmapArray[k+2] = envmapValue, envmapValue, envmapValue
 		}
-	}
+	})
 
 	fmt.Println("Mitsuba!")
 	PlyDataBuffered.Flush()
@@ -422,25 +556,25 @@ end_header
 	envPath := fmt.Sprintf("data/%v.rgbe", frameNumber)
 	blendPath := fmt.Sprintf("data/%v.blend.rgbe", frameNumber)
 	landBlendPath := fmt.Sprintf("data/%v.land.blend.rgbe", frameNumber)
-	plyHeader, _ := os.Create(plyHeaderPath)
+	plyHeader := mustCreate(plyHeaderPath)
 	mesh := MeshType{}
 	mesh.NumVertices = numVerticies
 	mesh.NumFaces = numFaces
 	tmpl.Execute(plyHeader, mesh)
-	envmap, _ := os.Create(envPath)
+	envmap := mustCreate(envPath)
 	rgbe.Encode(envmap, envSize, envSize, envmapArray)
-	blend, _ := os.Create(blendPath)
-	rgbe.Encode(blend, endUIndex-startUIndex, endVIndex-startVIndex, blendArray)
-	landBlend, _ := os.Create(landBlendPath)
-	rgbe.Encode(landBlend, endUIndex-startUIndex, endVIndex-startVIndex, landBlendArray)
-	sensorFile, _ := os.Create("sensor.xml")
+	blend := mustCreate(blendPath)
+	rgbe.Encode(blend, texW, texH, blendArray)
+	landBlend := mustCreate(landBlendPath)
+	rgbe.Encode(landBlend, texW, texH, landBlendArray)
+	sensorFile := mustCreate("sensor.xml")
 
 	type sensor struct {
-		Camera geom.Vec
-		LookAt geom.Vec
-		Distance float64
+		Camera    geom.Vec
+		LookAt    geom.Vec
+		Distance  float64
 		FogRadius float64
-		MinZ float64
+		MinZ      float64
 	}
 	sensorTemplate, _ := template.New("some template").Parse(`
 <scene version="2.0.0">
@@ -454,12 +588,12 @@ end_header
         </transform>
 
         <sampler type="multijitter">
-            <integer name="sample_count" value="1024"/>
+            <integer name="sample_count" value="240"/>
         </sampler>
 
         <film type="hdrfilm" id="film">
-            <integer name="width" value="3200"/>
-            <integer name="height" value="1800"/>
+            <integer name="width" value="2432"/>
+            <integer name="height" value="1664"/>
             <rfilter type="lanczos"/>
         </film>
     </sensor>
@@ -470,16 +604,23 @@ end_header
             <rotate value="0, 1, 0" angle="135"/>
         </transform>
     </emitter>
-    <integrator type="path" />
+  	<integrator type="nanscrub">
+        <integrator type="path">
+        </integrator>
+	</integrator>
     <bsdf type="blendbsdf" id="object_bsdf">
         <texture type="bitmap" name="weight">
             <string name="filename" value="mitsuba.blend.rgbe"/>
+            <string name="wrap_mode" value="clamp"/>
+		    <boolean name="raw" value="true"/>
         </texture>
         <bsdf type="null">
         </bsdf>
         <bsdf type="blendbsdf">
             <texture type="bitmap" name="weight">
                 <string name="filename" value="mitsuba.land.blend.rgbe"/>
+                <string name="wrap_mode" value="clamp"/>
+			    <boolean name="raw" value="true"/>
             </texture>
             <bsdf type="twosided">
                 <bsdf type="roughconductor">
@@ -517,7 +658,8 @@ end_header
             <rotate z="1" angle="45"/>
         </transform>
     </shape>
-    <shape type="rectangle">
+   <shape type="ply">
+        <string name="filename" value="paper.ply"/>
         <bsdf type="twosided">
             <bsdf type="diffuse">
                 <rgb name="reflectance" value="0.8, 0.8, 0.8"/>
@@ -525,14 +667,15 @@ end_header
         </bsdf>
         <transform name="to_world">
             <scale value="1"/>
-            <rotate value="0, 1, 0" angle="0"/>
+            <!-- paper.ply lies in x=0 (spans Y,Z, normal -x); rotate into the rectangle's z=0 plane, normal +z -->
+            <rotate value="0, 1, 0" angle="90"/>
             <translate x="0" y="0" z="1.15"/>
         </transform>
     </shape>
 
 </scene>
 `)
-	sensorTemplate.Execute(sensorFile,sensor{cameraLoc, focusPoint, distance, focusPoint.Minus(cameraLoc).Scaled(.5).Len(), minZ})
+	sensorTemplate.Execute(sensorFile, sensor{cameraLoc, focusPoint, distance, focusPoint.Minus(cameraLoc).Scaled(.5).Len(), minZ})
 }
 
 func main() {
@@ -541,8 +684,10 @@ func main() {
 	maxSubdivisions := flag.Int("maxsubdivisions", 1000, "Max subdivisions")
 	maxFrames := flag.Int("maxframes", 768, "Max frames")
 	desiredTriangles := flag.Int("desiredtriangles", 0, "The desired number of triangles to render")
+	texRes := flag.Int("texres", 8192, "Minimum long-side resolution of the blend textures")
+	envSize := flag.Int("envsize", 4096, "Envmap resolution (the light is a narrow pow(.., 60) lobe)")
 	flag.Parse()
 	fmt.Printf("frame: %v, pixels: %v, maxSubdivisions: %v, maxFrames: %v\n", *frame, *pixels, *maxSubdivisions, *maxFrames)
 	dt := pi * 2 / float64(*maxFrames)
-	renderSurfaces(*frame, *pixels, *maxSubdivisions, dt, *desiredTriangles)
+	renderSurfaces(*frame, *pixels, *maxSubdivisions, dt, *desiredTriangles, *texRes, *envSize)
 }

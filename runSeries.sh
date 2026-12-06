@@ -1,4 +1,4 @@
-for frame in 20 46 81 247 640 657 664 671 987
+for frame in 0 17 24 59 96 97 153 254 263 264 288
 do
-  time ./run.sh "$1" "$frame" 50000000
+  time ./run.sh "$1" "$frame" 5000000
 done
