@@ -83,3 +83,16 @@ next to the EXR. If `NAME.jpg` exists, the script prints its RMSE against the re
   setting worth using.
 - Class images go in `for-class/` (not in git, about 2 GB: copy the EXRs over by hand).
   The first one was 194-657.
+
+### Hand editing (GUI touch-ups)
+
+- Edit the **600 ppi TIFF** or the cached `full16.tif`, never the 300 ppi one. Make the
+  300 ppi version from the edited 600 ppi file.
+- `full16.tif` has no embedded profile, so assign sRGB when opening it. It lives in
+  `$TMPDIR`, so copy any you want to keep before macOS clears it.
+- The TIFFs have contrast +50 applied, so clipped highlights and shadows can't be
+  recovered from them. Large tonal changes go back to the EXR **by changing script
+  settings** (gamma, contrast, burn-in K), not in a GUI editor, so they stay reproducible.
+- After any GUI export, check `exiftool -ICCProfileName -XResolution -BitsPerSample FILE`
+  for `sRGB Profile`, `600` and `16 16 16`. Editors can drop the profile or reset the ppi.
+- Compare before and after with `open -a tev before.tif after.tif` (number keys flip).
