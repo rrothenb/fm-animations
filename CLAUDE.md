@@ -72,27 +72,42 @@ the speckle obvious.
 
 ## Printing (`printprep.sh`, CPAC Canon class)
 
-`./printprep.sh FILE.exr|DIR [PPI ...]` (defaults to 600 and 300) reruns the chain above
-at 16-bit and caches the full-resolution result in `$TMPDIR/printprep-cache`. It then
-Lanczos-resizes each image to fit 19x13" (shrinking only), embeds sRGB (the macOS
-ColorSync profile), sets the ppi density, and writes zip-compressed `NAME_<ppi>ppi.tif`
-next to the EXR. If `NAME.jpg` exists, the script prints its RMSE against the result at
-1/8 size: about 0.001–0.003 means the same chain, and >0.01 means the JPEG was edited.
+CPAC requirements (Canon PRO-1000 + Canon Professional Print & Layout): **300 ppi at
+the final print size**, 16-bit TIFF, sRGB/Adobe RGB/ProPhoto with an embedded profile,
+13x19" paper with **at least a ¼" border**. The file must be sized exactly, because CP&L
+places it with "Fit Image to Slot → Exact Size". All of CP&L's colour sliders stay at 0,
+so tone goes in the file.
 
-- Canon Print & Layout resamples to 600 ppi, so 450 ppi gains nothing. 600 is the high
-  setting worth using.
+`./printprep.sh FILE.exr|DIR [LAYOUT ...]` reruns the chain above at 16-bit and caches
+the full-resolution result in `$TMPDIR/printprep-cache` (about 40 min per 100 MP render
+the first time; later runs are a resize). It then Lanczos-resizes the image to fit a
+layout's printable box (shrinking only), embeds sRGB, tags 300 ppi and writes
+`NAME[_soft]_<layout>_<W>x<H>in_300ppi.tif`.
+
+- Layouts: `luster` has ¼" all round (18.27x12.50" for 19:13 renders). `baryta` has 35 mm
+  at the ends for fine-art media types (16.24x11.11"). Check the paper's PRO-1000 media
+  type at the lab.
+- `TONE=soft` replaces the contrast boost of 50 with `-sigmoidal-contrast 7x50%` and
+  saturation 115. For 195-97 that cuts solid-black pixels from 10% to 0.04%, but the
+  image looks flatter and darker. It's a base for interactive tweaking: raise the
+  mid-tones, not the black point, or the holes come back.
+- If `NAME.jpg` exists (std tone only), the script prints its RMSE against the result at
+  1/8 size: about 0.001–0.003 means the same chain, and >0.01 means the JPEG was edited.
+- Adobe RGB wouldn't help: in 195-97 only 2.5% of pixels have any out-of-gamut channel
+  in the raw spectral EXR. Nearly all the 0-clipping comes from the tone step.
 - Class images go in `for-class/` (not in git, about 2 GB: copy the EXRs over by hand).
-  The first one was 194-657.
+  The class pick is 195-97, brought as both std (the approved look) and soft.
 
 ### Hand editing (GUI touch-ups)
 
-- Edit the **600 ppi TIFF** or the cached `full16.tif`, never the 300 ppi one. Make the
-  300 ppi version from the edited 600 ppi file.
-- `full16.tif` has no embedded profile, so assign sRGB when opening it. It lives in
-  `$TMPDIR`, so copy any you want to keep before macOS clears it.
-- The TIFFs have contrast +50 applied, so clipped highlights and shadows can't be
-  recovered from them. Large tonal changes go back to the EXR **by changing script
-  settings** (gamma, contrast, burn-in K), not in a GUI editor, so they stay reproducible.
+- Edit the final 300 ppi TIFF: it is the print size, so it needs no resampling after
+  editing. For the most latitude, start from the `_soft` version.
+- The std TIFFs have the +50 contrast applied, so their clipped shadows can't be
+  recovered. Large tonal changes go back to the EXR **by changing script settings**
+  (gamma, contrast, the `TONE` preset, burn-in K), not in a GUI editor, so they stay
+  reproducible.
+- The cached `full16.tif` files have no embedded profile, so assign sRGB when opening
+  one. They live in `$TMPDIR`, so copy any you want to keep before macOS clears it.
 - After any GUI export, check `exiftool -ICCProfileName -XResolution -BitsPerSample FILE`
-  for `sRGB Profile`, `600` and `16 16 16`. Editors can drop the profile or reset the ppi.
+  for `sRGB Profile`, `300` and `16 16 16`. Editors can drop the profile or reset the ppi.
 - Compare before and after with `open -a tev before.tif after.tif` (number keys flip).
